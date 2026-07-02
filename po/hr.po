@@ -5,121 +5,161 @@
 # Translators:
 # Edin Veskovic <edin.lockedin@gmail.com>, 2017-2018
 # Edin Veskovic <edin.lockedin@gmail.com>, 2015,2017
-# Ivica  Kolić <ikoli@yahoo.com>, 2017
+# Ivica  Kolić <ikoli@yahoo.com>, 2017,2021,2023
 msgid ""
 msgstr ""
 "Project-Id-Version: Xfce Panel Plugins\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2018-02-25 18:32+0100\n"
-"PO-Revision-Date: 2018-03-02 21:47+0000\n"
-"Last-Translator: Ivica  Kolić <ikoli@yahoo.com>\n"
-"Language-Team: Croatian (http://www.transifex.com/xfce/xfce-panel-plugins/language/hr/)\n"
+"POT-Creation-Date: 2024-04-07 00:55+0200\n"
+"PO-Revision-Date: 2015-10-05 20:18+0000\n"
+"Last-Translator: Ivica  Kolić <ikoli@yahoo.com>, 2017,2021,2023\n"
+"Language-Team: Croatian (http://app.transifex.com/xfce/xfce-panel-plugins/language/hr/)\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Language: hr\n"
 "Plural-Forms: nplurals=3; plural=n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2;\n"
 
-#: ../panel-plugin/pulseaudio.desktop.in.in.h:1
-msgid "PulseAudio Plugin"
-msgstr "PulseAudio priključak"
-
-#: ../panel-plugin/pulseaudio.desktop.in.in.h:2
-#: ../panel-plugin/pulseaudio-plugin.c:241
-msgid "Adjust the audio volume of the PulseAudio sound system"
-msgstr "Podesi glasnoću zvuka PulseAudio zvučnog sustava"
-
 #: ../panel-plugin/pulseaudio-dialog.glade.h:1
+msgid "None"
+msgstr "Nijedna"
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:2
+msgid "All"
+msgstr "Sve"
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:3
+msgid "Output only"
+msgstr "Samo izlaz"
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:4
+msgid "Input only"
+msgstr "Samo ulaz"
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:5
 msgid "PulseAudio Panel Plugin"
 msgstr "PulseAudio priključak za ploču"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:2
+#: ../panel-plugin/pulseaudio-dialog.glade.h:6
 msgid "Enable keyboard _shortcuts for volume control"
 msgstr "Omogući kratice _tipkovnice za kontrolu glasnoće"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:3
+#: ../panel-plugin/pulseaudio-dialog.glade.h:7
 msgid ""
 "Enables volume control using multimedia keys. Make sure no other application"
 " that listens to these keys (e.g. xfce4-volumed) is running in the "
 "background."
 msgstr "Omogućava podešavanje glasnoće zvuka korištenjem multimedijskih tipki. Provjerite da neka druga aplikacija ne prati iste tipke u pozadini. (npr. xfce4-volumed)"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:4
-msgid "Show _notifications when volume changes"
-msgstr "Pokazuj _obavijesti prilikom promjene glasnoće"
+#: ../panel-plugin/pulseaudio-dialog.glade.h:8
+msgid "Play system _sound when volume changes"
+msgstr ""
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:5
-msgid "Enables on-screen volume notifications."
-msgstr "Omogućava na zaslonu obavijesti o glasnoći zvuka."
+#: ../panel-plugin/pulseaudio-dialog.glade.h:9
+msgid ""
+"Enables audio feedback when using multimedia keys to change the volume."
+msgstr ""
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:6
+#: ../panel-plugin/pulseaudio-dialog.glade.h:10
+msgid "Always display the recording _indicator"
+msgstr "Uvijek prikaži indikator _snimanja"
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:11
+msgid "Show volume _notifications:"
+msgstr ""
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:12
+msgid "Mute/unmute is notified in all modes except \"None\""
+msgstr ""
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:13
+msgid "Step size used when adjusting volume with mouse wheel or hotkeys."
+msgstr ""
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:14
+msgid "_Volume step:"
+msgstr ""
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:15
+msgid "M_aximum volume:"
+msgstr ""
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:16
 msgid "Behaviour"
 msgstr "Ponašanje"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:7
+#: ../panel-plugin/pulseaudio-dialog.glade.h:17
 msgid "Audio _Mixer"
 msgstr "_Mikser zvuka"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:8
+#: ../panel-plugin/pulseaudio-dialog.glade.h:18
 msgid ""
 "Audio mixer command that can be executed from the context menu, e.g. "
 "\"pavucontrol\", \"unity-control-center sound\"."
 msgstr "Naredba za pokretanje miksera zvuka koja se može izvršiti iz kontekstnog izbornika, poput \"pavucontrol\", \"unity-control-center sound\"."
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:9
+#: ../panel-plugin/pulseaudio-dialog.glade.h:19
 msgid "_Run Audio Mixer..."
 msgstr "_Pokreni mikser zvuka..."
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:10
+#: ../panel-plugin/pulseaudio-dialog.glade.h:20
 msgid "Sound Settings"
 msgstr "Postavke zvuka"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:11
+#: ../panel-plugin/pulseaudio-dialog.glade.h:21
 msgid "General"
 msgstr "Osnovno"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:12
+#: ../panel-plugin/pulseaudio-dialog.glade.h:22
 msgid "Control Playback of Media Players"
 msgstr "Upravljanje reproduktorima medije"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:13
+#: ../panel-plugin/pulseaudio-dialog.glade.h:23
 msgid "Enable multimedia keys for playback control"
 msgstr "Omogući multimedijske tipke za upravljanje izvođenjem"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:14
+#: ../panel-plugin/pulseaudio-dialog.glade.h:24
+msgid "Send multimedia keys to all players"
+msgstr ""
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:25
 msgid "Enable experimental window focus support"
 msgstr "Omogući eksperimentalnu mogućnost fokusiranja prozora"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:15
-msgid "Title"
-msgstr "Naslov"
+#: ../panel-plugin/pulseaudio-dialog.glade.h:26
+msgid "Name"
+msgstr "Ime"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:16
-msgid "Hidden"
-msgstr "Sakrivena"
+#: ../panel-plugin/pulseaudio-dialog.glade.h:27
+msgid "Persistent"
+msgstr ""
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:17
+#: ../panel-plugin/pulseaudio-dialog.glade.h:28
+msgid "Ignored"
+msgstr ""
+
+#: ../panel-plugin/pulseaudio-dialog.glade.h:29
 msgid "Clear Known Items"
 msgstr "Očisti poznate stavke"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:18
-msgid "Please restart your panel for additional players to be displayed."
-msgstr "Molimo ponovno pokrenite ploču za prikaz dodatnih reproduktora."
+#: ../panel-plugin/pulseaudio-dialog.glade.h:30
+msgid "Please restart the players to make them visible again."
+msgstr ""
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:19
+#: ../panel-plugin/pulseaudio-dialog.glade.h:31
 msgid "Known Media Players"
 msgstr "Poznati reproduktori medija"
 
-#: ../panel-plugin/pulseaudio-dialog.glade.h:20
+#: ../panel-plugin/pulseaudio-dialog.glade.h:32
 msgid "Media Players"
 msgstr "Reproduktori medije"
 
-#: ../panel-plugin/pulseaudio-plugin.c:243
-msgid "Copyright © 2014-2017 Andrzej Radecki et al.\n"
-msgstr "Autorska prava © 2014-2017 Andrzej Radecki et al.\n"
+#: ../panel-plugin/pulseaudio-plugin.c:258
+msgid "Adjust the audio volume of the PulseAudio sound system"
+msgstr "Podesi glasnoću zvuka PulseAudio zvučnog sustava"
 
-#: ../panel-plugin/pulseaudio-dialog.c:139
-#: ../panel-plugin/pulseaudio-menu.c:264
+#: ../panel-plugin/pulseaudio-dialog.c:142
+#: ../panel-plugin/pulseaudio-menu.c:251
 #, c-format
 msgid ""
 "<big><b>Failed to execute command \"%s\".</b></big>\n"
@@ -127,41 +167,45 @@ msgid ""
 "%s"
 msgstr "<big><b>Neuspjelo izvršavanje naredbe \"%s\".</b></big>\n\n%s"
 
-#: ../panel-plugin/pulseaudio-dialog.c:142
-#: ../panel-plugin/pulseaudio-menu.c:267
+#: ../panel-plugin/pulseaudio-dialog.c:145
+#: ../panel-plugin/pulseaudio-menu.c:254
 msgid "Error"
 msgstr "Greška"
 
-#: ../panel-plugin/pulseaudio-button.c:333
+#: ../panel-plugin/pulseaudio-button.c:339
 #: ../panel-plugin/pulseaudio-notify.c:199
 #, c-format
 msgid "Not connected to the PulseAudio server"
 msgstr "Dodatak nije povezan s PulseAudio poslužiteljem"
 
-#: ../panel-plugin/pulseaudio-button.c:335
+#: ../panel-plugin/pulseaudio-button.c:357
 #, c-format
-msgid "Volume %d%% (muted)"
-msgstr "Glasnoća %d%% (prigušen)"
+msgid ""
+"<b>Volume %d%% (muted)</b>\n"
+"<small>%s</small>"
+msgstr ""
 
-#: ../panel-plugin/pulseaudio-button.c:337
+#: ../panel-plugin/pulseaudio-button.c:359
 #, c-format
-msgid "Volume %d%%"
-msgstr "Glasnoća %d%%"
+msgid ""
+"<b>Volume %d%%</b>\n"
+"<small>%s</small>"
+msgstr ""
 
-#: ../panel-plugin/pulseaudio-menu.c:501
+#: ../panel-plugin/pulseaudio-menu.c:521
 msgid "Output"
 msgstr "Izlaz"
 
-#: ../panel-plugin/pulseaudio-menu.c:540
+#: ../panel-plugin/pulseaudio-menu.c:561
 msgid "Input"
 msgstr "Ulaz"
 
-#: ../panel-plugin/pulseaudio-menu.c:628
+#: ../panel-plugin/pulseaudio-menu.c:663
 msgid "Choose Playlist"
 msgstr "Odaberite listu izvođenja"
 
 #. Audio mixers
-#: ../panel-plugin/pulseaudio-menu.c:665
+#: ../panel-plugin/pulseaudio-menu.c:698
 msgid "_Audio mixer..."
 msgstr "_Mikser zvuka..."
 
@@ -175,7 +219,7 @@ msgstr "Glasnoća %d%c (prigušen)"
 msgid "Volume %d%c"
 msgstr "Glasnoća %d%c"
 
-#: ../panel-plugin/mprismenuitem.c:373 ../panel-plugin/mprismenuitem.c:446
-#: ../panel-plugin/mprismenuitem.c:822
+#: ../panel-plugin/mprismenuitem.c:375 ../panel-plugin/mprismenuitem.c:448
+#: ../panel-plugin/mprismenuitem.c:803
 msgid "Not currently playing"
 msgstr "Trenutno ne reproducira"

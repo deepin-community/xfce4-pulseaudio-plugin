@@ -20,6 +20,7 @@
 #define __PULSEAUDIO_VOLUME_H__
 
 #include <glib-object.h>
+#include "pulseaudio-plugin.h"
 #include "pulseaudio-config.h"
 
 G_BEGIN_DECLS
@@ -36,15 +37,16 @@ typedef struct          _PulseaudioVolumeClass                    PulseaudioVolu
 
 GType                   pulseaudio_volume_get_type                (void) G_GNUC_CONST;
 
-PulseaudioVolume       *pulseaudio_volume_new                     (PulseaudioConfig *config);
+PulseaudioVolume       *pulseaudio_volume_new                     (PulseaudioPlugin *plugin,
+                                                                   PulseaudioConfig *config);
 
 gboolean                pulseaudio_volume_get_connected           (PulseaudioVolume *volume);
-gboolean                pulseaudio_volume_get_sink_connected      (PulseaudioVolume *volume);
-gboolean                pulseaudio_volume_get_source_connected    (PulseaudioVolume *volume);
 
 gdouble                 pulseaudio_volume_get_volume              (PulseaudioVolume *volume);
 void                    pulseaudio_volume_set_volume              (PulseaudioVolume *volume,
                                                                    gdouble           vol);
+
+gboolean                pulseaudio_volume_get_recording           (PulseaudioVolume *volume);
 
 gboolean                pulseaudio_volume_get_muted               (PulseaudioVolume *volume);
 void                    pulseaudio_volume_set_muted               (PulseaudioVolume *volume,
@@ -52,6 +54,7 @@ void                    pulseaudio_volume_set_muted               (PulseaudioVol
 void                    pulseaudio_volume_toggle_muted            (PulseaudioVolume *volume);
 
 gdouble                 pulseaudio_volume_get_volume_mic          (PulseaudioVolume *volume);
+gdouble                 pulseaudio_volume_get_base_volume_mic     (PulseaudioVolume *volume);
 void                    pulseaudio_volume_set_volume_mic          (PulseaudioVolume *volume,
                                                                    gdouble           vol);
 
@@ -62,17 +65,23 @@ void                    pulseaudio_volume_toggle_muted_mic        (PulseaudioVol
 
 GList                  *pulseaudio_volume_get_output_list         (PulseaudioVolume *volume);
 gchar                  *pulseaudio_volume_get_output_by_name      (PulseaudioVolume *volume,
-                                                                   gchar            *name);
+                                                                   const gchar      *name,
+                                                                   gboolean         *available);
 const gchar            *pulseaudio_volume_get_default_output      (PulseaudioVolume *volume);
 void                    pulseaudio_volume_set_default_output      (PulseaudioVolume *volume,
-                                                                   const gchar      *name);
+                                                                   const gchar      *name,
+                                                                   gboolean          make_default);
 
 GList                  *pulseaudio_volume_get_input_list          (PulseaudioVolume *volume);
 gchar                  *pulseaudio_volume_get_input_by_name       (PulseaudioVolume *volume,
-                                                                   gchar            *name);
+                                                                   const gchar      *name,
+                                                                   gboolean         *available);
 const gchar            *pulseaudio_volume_get_default_input       (PulseaudioVolume *volume);
 void                    pulseaudio_volume_set_default_input       (PulseaudioVolume *volume,
-                                                                   const gchar      *name);
+                                                                   const gchar      *name,
+                                                                   gboolean          make_default);
+gboolean                pulseaudio_volume_get_show_notifications  (PulseaudioVolume *volume,
+                                                                   guint direction);
 
 G_END_DECLS
 

@@ -52,6 +52,8 @@ libpulseaudio_plugin_la_SOURCES = \
 libpulseaudio_plugin_la_CFLAGS = \
 	$(PULSEAUDIO_CFLAGS) \
 	$(GLIB_CFLAGS) \
+	$(GIO_CFLAGS) \
+	$(GIO_UNIX_CFLAGS) \
 	$(GTK_CFLAGS) \
 	$(LIBXFCE4UTIL_CFLAGS) \
 	$(LIBXFCE4UI_CFLAGS) \
@@ -59,9 +61,10 @@ libpulseaudio_plugin_la_CFLAGS = \
 	$(XFCONF_CFLAGS) \
 	$(KEYBINDER_CFLAGS) \
 	$(LIBNOTIFY_CFLAGS) \
-	$(MPRIS2_CFLAGS) \
+	$(LIBCANBERRA_CFLAGS) \
 	$(EXO_CFLAGS) \
 	$(WNCK_CFLAGS) \
+	$(LIBXFCE4WINDOWING_CFLAGS) \
 	$(PLATFORM_CFLAGS)
 
 libpulseaudio_plugin_la_LDFLAGS = \
@@ -74,6 +77,8 @@ libpulseaudio_plugin_la_LDFLAGS = \
 libpulseaudio_plugin_la_LIBADD = \
 	$(PULSEAUDIO_LIBS) \
 	$(GLIB_LIBS) \
+	$(GIO_LIBS) \
+	$(GIO_UNIX_LIBS) \
 	$(GTK_LIBS) \
 	$(LIBXFCE4UTIL_LIBS) \
 	$(LIBXFCE4UI_LIBS) \
@@ -81,9 +86,10 @@ libpulseaudio_plugin_la_LIBADD = \
 	$(XFCONF_LIBS) \
 	$(KEYBINDER_LIBS) \
 	$(LIBNOTIFY_LIBS) \
-	$(MPRIS2_LIBS) \
+	$(LIBCANBERRA_LIBS) \
 	$(EXO_LIBS) \
 	$(WNCK_LIBS) \
+	$(LIBXFCE4WINDOWING_LIBS) \
 	$(LIBM)
 
 #
@@ -93,17 +99,20 @@ desktopdir = \
 	$(datadir)/xfce4/panel/plugins
 
 desktop_in_files = \
-	pulseaudio.desktop.in.in
+	pulseaudio.desktop.in
 
-desktop_DATA = $(desktop_in_files:.desktop.in.in=.desktop)
+desktop_in_in_files = $(desktop_in_files:.desktop.in=.desktop.in.in)
+desktop_DATA = $(desktop_in_files:.desktop.in=.desktop)
 
-@INTLTOOL_DESKTOP_RULE@
+$(desktop_DATA): $(desktop_in_files) Makefile
+	$(AM_V_GEN)$(MSGFMT) --desktop --template $< -d $(top_srcdir)/po -o $@
 
 EXTRA_DIST = \
 	pulseaudio-dialog.glade \
-	$(desktop_in_files)
+	$(desktop_in_in_files)
 
 DISTCLEANFILES = \
+	$(desktop_in_files) \
 	$(desktop_DATA)
 
 if MAINTAINER_MODE

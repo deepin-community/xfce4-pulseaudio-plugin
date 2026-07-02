@@ -3,9 +3,9 @@ Section: xfce
 Priority: optional
 Maintainer: Debian Xfce Maintainers <debian-xfce@lists.debian.org>
 Uploaders: Yves-Alexis Perez <corsac@debian.org>,
-           Unit 193 <unit193@ubuntu.com>,
-           Sean Davis <smd.seandavis@gmail.com>
-Build-Depends: debhelper-compat (= 12),
+           Unit 193 <unit193@debian.org>,
+           Sean Davis <sean@bluesabre.org>
+Build-Depends: debhelper-compat (= 13),
                intltool,
                libexo-2-dev,
                libglib2.0-dev,
@@ -17,10 +17,11 @@ Build-Depends: debhelper-compat (= 12),
                libxfce4panel-2.0-dev,
                libxfce4ui-2-dev,
                libxfce4util-dev,
+               libxfce4windowing-0-dev (>= 4.19.6),
                libxfconf-0-dev,
                xfce4-dev-tools
 Rules-Requires-Root: no
-Standards-Version: 4.5.0
+Standards-Version: 4.6.2
 Homepage: https://docs.xfce.org/panel-plugins/xfce4-pulseaudio-plugin
 Vcs-Browser: https://salsa.debian.org/xfce-team/goodies/xfce4-pulseaudio-plugin
 Vcs-Git: https://salsa.debian.org/xfce-team/goodies/xfce4-pulseaudio-plugin.git
@@ -30,7 +31,7 @@ Architecture: any
 Multi-Arch: same
 Pre-Depends: ${misc:Pre-Depends}
 Depends: ${misc:Depends}, ${shlibs:Depends}
-Recommends: pavucontrol, pulseaudio
+Recommends: pavucontrol, pulseaudio | pipewire-pulse
 Description: Xfce4 panel plugin to control pulseaudio
  Xfce4 panel plugin icon to control Pulseaudio. You can use this applet to
  control your Pulseaudio volume levels with the media keys or using the

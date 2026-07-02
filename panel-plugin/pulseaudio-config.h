@@ -34,30 +34,53 @@ typedef struct _PulseaudioConfig      PulseaudioConfig;
 #define IS_PULSEAUDIO_CONFIG_CLASS(klass)  (G_TYPE_CHECK_CLASS_TYPE ((klass),  TYPE_PULSEAUDIO_CONFIG))
 #define PULSEAUDIO_CONFIG_GET_CLASS(obj)   (G_TYPE_INSTANCE_GET_CLASS ((obj),  TYPE_PULSEAUDIO_CONFIG, PulseaudioConfigClass))
 
+enum
+{
+  /* First two values keeps the backward compatibility */
+  VOLUME_NOTIFICATIONS_NONE,
+  VOLUME_NOTIFICATIONS_ALL,
+  VOLUME_NOTIFICATIONS_OUTPUT,
+  VOLUME_NOTIFICATIONS_INPUT,
+
+  VOLUME_NOTIFICATIONS_COUNT,
+};
+
 GType              pulseaudio_config_get_type                       (void)                                       G_GNUC_CONST;
 
 PulseaudioConfig  *pulseaudio_config_new                            (const gchar          *property_base);
 
 gboolean           pulseaudio_config_get_enable_keyboard_shortcuts  (PulseaudioConfig     *config);
 gboolean           pulseaudio_config_get_enable_multimedia_keys     (PulseaudioConfig     *config);
-gboolean           pulseaudio_config_get_show_notifications         (PulseaudioConfig     *config);
+gboolean           pulseaudio_config_get_multimedia_keys_to_all     (PulseaudioConfig     *config);
+guint              pulseaudio_config_get_show_notifications         (PulseaudioConfig     *config);
+#ifdef HAVE_LIBCANBERRA
+gboolean           pulseaudio_config_get_play_sound                 (PulseaudioConfig     *config);
+#endif
+gboolean           pulseaudio_config_get_rec_indicator_persistent   (PulseaudioConfig     *config);
 guint              pulseaudio_config_get_volume_step                (PulseaudioConfig     *config);
 guint              pulseaudio_config_get_volume_max                 (PulseaudioConfig     *config);
 const gchar       *pulseaudio_config_get_mixer_command              (PulseaudioConfig     *config);
-gchar            **pulseaudio_config_get_mpris_players              (PulseaudioConfig     *config);
+gchar            **pulseaudio_config_get_known_players              (PulseaudioConfig     *config);
 
 gboolean           pulseaudio_config_get_enable_mpris               (PulseaudioConfig     *config);
 void               pulseaudio_config_set_mpris_players              (PulseaudioConfig     *config,
                                                                      gchar               **players);
-void               pulseaudio_config_add_mpris_player               (PulseaudioConfig     *config,
-                                                                     gchar                *player);
+void               pulseaudio_config_add_known_player               (PulseaudioConfig     *config,
+                                                                     const gchar          *player);
 
-void               pulseaudio_config_player_blacklist_add           (PulseaudioConfig     *config,
+void               pulseaudio_config_player_ignored_add             (PulseaudioConfig     *config,
                                                                      const gchar          *player);
-void               pulseaudio_config_player_blacklist_remove        (PulseaudioConfig     *config,
+void               pulseaudio_config_player_ignored_remove          (PulseaudioConfig     *config,
                                                                      const gchar          *player);
-gboolean           pulseaudio_config_player_blacklist_lookup        (PulseaudioConfig     *config,
-                                                                     gchar                *player);
+gboolean           pulseaudio_config_player_ignored_lookup          (PulseaudioConfig     *config,
+                                                                     const gchar          *player);
+
+void               pulseaudio_config_player_persistent_add          (PulseaudioConfig     *config,
+                                                                     const gchar          *player);
+void               pulseaudio_config_player_persistent_remove       (PulseaudioConfig     *config,
+                                                                     const gchar          *player);
+gboolean           pulseaudio_config_player_persistent_lookup       (PulseaudioConfig     *config,
+                                                                     const gchar          *player);
 
 void               pulseaudio_config_clear_known_players            (PulseaudioConfig     *config);
 

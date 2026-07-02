@@ -46,14 +46,6 @@
 
 #include <exo/exo.h>
 
-#define PLUGIN_WEBSITE  "https://docs.xfce.org/apps/pulseaudio-plugin/start"
-
-#ifdef LIBXFCE4UI_CHECK_VERSION
-#if LIBXFCE4UI_CHECK_VERSION (4, 9, 0)
-#define HAS_ONLINE_HELP
-#endif
-#endif
-
 
 
 static void              pulseaudio_dialog_build                  (PulseaudioDialog          *dialog);
@@ -108,15 +100,23 @@ pulseaudio_dialog_mixer_command_changed (PulseaudioDialog *dialog)
 {
   GObject *object;
   gchar   *path;
+  gchar  **argvp = NULL;
+  gboolean sensitive = FALSE;
 
   g_return_if_fail (GTK_IS_BUILDER (dialog));
   g_return_if_fail (IS_PULSEAUDIO_CONFIG (dialog->config));
 
   object = gtk_builder_get_object (GTK_BUILDER (dialog), "button-run-mixer");
   g_return_if_fail (GTK_IS_BUTTON (object));
-  path = g_find_program_in_path (pulseaudio_config_get_mixer_command (dialog->config));
-  gtk_widget_set_sensitive (GTK_WIDGET (object), path != NULL);
-  g_free (path);
+  if (g_shell_parse_argv (pulseaudio_config_get_mixer_command (dialog->config), NULL, &argvp, NULL))
+    {
+      path = g_find_program_in_path (argvp[0]);
+      if (path)
+        sensitive = TRUE;
+      g_free (path);
+      g_strfreev (argvp);
+    }
+  gtk_widget_set_sensitive (GTK_WIDGET (object), sensitive);
 }
 
 
@@ -152,31 +152,61 @@ pulseaudio_dialog_run_mixer (PulseaudioDialog *dialog,
 
 
 static void
-pulseaudio_dialog_player_toggled_cb (GtkCellRendererToggle *toggle, gchar *path, gpointer user_data)
+pulseaudio_dialog_persistent_toggled_cb (GtkCellRendererToggle *toggle, gchar *path, gpointer user_data)
 {
   PulseaudioDialog *dialog = PULSEAUDIO_DIALOG (user_data);
   GtkTreeModel     *model;
   GtkTreePath      *treepath;
   GtkTreeIter       iter;
-  GValue            hidden_val = {0,}, player_val = {0,};
-  gboolean          hidden;
+  GValue            persistent_val = G_VALUE_INIT, player_val = G_VALUE_INIT;
+  gboolean          persistent;
   const gchar      *player;
 
   model = GTK_TREE_MODEL(gtk_tree_view_get_model(GTK_TREE_VIEW(dialog->treeview)));
   treepath = gtk_tree_path_new_from_string (path);
   gtk_tree_model_get_iter (model, &iter, treepath);
 
-  gtk_tree_model_get_value (model, &iter, 1, &player_val);
-  gtk_tree_model_get_value (model, &iter, 3, &hidden_val);
-  hidden = !g_value_get_boolean(&hidden_val);
+  gtk_tree_model_get_value (model, &iter, 4, &player_val);
+  gtk_tree_model_get_value (model, &iter, 2, &persistent_val);
+  persistent = !g_value_get_boolean(&persistent_val);
   player = g_value_get_string(&player_val);
 
-  gtk_list_store_set(GTK_LIST_STORE(model), &iter, 3, hidden, -1);
+  gtk_list_store_set(GTK_LIST_STORE(model), &iter, 2, persistent, -1);
 
-  if (hidden)
-    pulseaudio_config_player_blacklist_add (dialog->config, player);
+  if (persistent)
+    pulseaudio_config_player_persistent_add (dialog->config, player);
   else
-    pulseaudio_config_player_blacklist_remove (dialog->config, player);
+    pulseaudio_config_player_persistent_remove (dialog->config, player);
+}
+
+
+
+static void
+pulseaudio_dialog_ignored_toggled_cb (GtkCellRendererToggle *toggle, gchar *path, gpointer user_data)
+{
+  PulseaudioDialog *dialog = PULSEAUDIO_DIALOG (user_data);
+  GtkTreeModel     *model;
+  GtkTreePath      *treepath;
+  GtkTreeIter       iter;
+  GValue            ignored_val = G_VALUE_INIT, player_val = G_VALUE_INIT;
+  gboolean          ignored;
+  const gchar      *player;
+
+  model = GTK_TREE_MODEL(gtk_tree_view_get_model(GTK_TREE_VIEW(dialog->treeview)));
+  treepath = gtk_tree_path_new_from_string (path);
+  gtk_tree_model_get_iter (model, &iter, treepath);
+
+  gtk_tree_model_get_value (model, &iter, 4, &player_val);
+  gtk_tree_model_get_value (model, &iter, 3, &ignored_val);
+  ignored = !g_value_get_boolean(&ignored_val);
+  player = g_value_get_string(&player_val);
+
+  gtk_list_store_set(GTK_LIST_STORE(model), &iter, 3, ignored, -1);
+
+  if (ignored)
+    pulseaudio_config_player_ignored_add (dialog->config, player);
+  else
+    pulseaudio_config_player_ignored_remove (dialog->config, player);
 }
 
 
@@ -237,8 +267,8 @@ pulseaudio_dialog_build (PulseaudioDialog *dialog)
                               G_OBJECT (object), "active",
                               G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
 
-      object = gtk_builder_get_object (builder, "checkbutton-show-notifications");
-      g_return_if_fail (GTK_IS_CHECK_BUTTON (object));
+      object = gtk_builder_get_object (builder, "combobox-notifications");
+      g_return_if_fail (GTK_IS_COMBO_BOX (object));
 #ifdef HAVE_LIBNOTIFY
       g_object_bind_property (G_OBJECT (dialog->config), "show-notifications",
                               G_OBJECT (object), "active",
@@ -246,6 +276,33 @@ pulseaudio_dialog_build (PulseaudioDialog *dialog)
 #else
       gtk_widget_set_visible (GTK_WIDGET (object), FALSE);
 #endif
+
+      object = gtk_builder_get_object (builder, "checkbutton-play-sound");
+      g_return_if_fail (GTK_IS_CHECK_BUTTON (object));
+#ifdef HAVE_LIBCANBERRA
+      g_object_bind_property (G_OBJECT (dialog->config), "play-sound",
+                              G_OBJECT (object), "active",
+                              G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
+#else
+      gtk_widget_set_visible (GTK_WIDGET (object), FALSE);
+#endif
+
+      object = gtk_builder_get_object (builder, "checkbutton-rec-indicator-persistent");
+      g_object_bind_property (G_OBJECT (dialog->config), "rec-indicator-persistent",
+                              G_OBJECT (object), "active",
+                              G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
+
+      object = gtk_builder_get_object (builder, "spinbutton-volume-step");
+      g_return_if_fail (GTK_IS_ENTRY (object));
+      g_object_bind_property (G_OBJECT (dialog->config), "volume-step",
+                              G_OBJECT (object), "value",
+                              G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
+
+      object = gtk_builder_get_object (builder, "spinbutton-max-volume");
+      g_return_if_fail (GTK_IS_ENTRY (object));
+      g_object_bind_property (G_OBJECT (dialog->config), "volume-max",
+                              G_OBJECT (object), "value",
+                              G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
 
       object = gtk_builder_get_object (builder, "entry-mixer-command");
       g_return_if_fail (GTK_IS_ENTRY (object));
@@ -275,7 +332,13 @@ pulseaudio_dialog_build (PulseaudioDialog *dialog)
                              G_OBJECT(object), "active",
                              G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
 
-      g_object_bind_property(G_OBJECT(dialog->config), "enable-mpris",
+      object = gtk_builder_get_object(builder, "checkbutton-multimedia-keys-to-all");
+      g_return_if_fail(GTK_IS_CHECK_BUTTON(object));
+      g_object_bind_property(G_OBJECT(dialog->config), "multimedia-keys-to-all",
+                             G_OBJECT(object), "active",
+                             G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
+
+      g_object_bind_property(G_OBJECT(dialog->config), "enable-multimedia-keys",
                              G_OBJECT(object), "sensitive",
                              G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
 
@@ -292,51 +355,57 @@ pulseaudio_dialog_build (PulseaudioDialog *dialog)
       /* Populate the liststore */
       dialog->treeview = GTK_WIDGET(gtk_builder_get_object(builder, "player_tree_view"));
       liststore = GTK_LIST_STORE(gtk_tree_view_get_model(GTK_TREE_VIEW(dialog->treeview)));
-      players = pulseaudio_config_get_mpris_players (dialog->config);
+      players = pulseaudio_config_get_known_players (dialog->config);
       if (players != NULL)
         {
-          for (i = 0; i < g_strv_length (players); i++)
+          const guint num_players = g_strv_length (players);
+          for (i = 0; i < num_players; i++)
             {
-              gchar *name = NULL;
+              gchar *player_label = NULL;
               gchar *icon_name = NULL;
-              gchar *full_path = NULL;
-              GdkPixbuf *buf = NULL;
+              GIcon *icon = NULL;
 
-              if (pulseaudio_mpris_get_player_summary (players[i], &name, &icon_name, &full_path)) {
-                if (g_file_test (icon_name, G_FILE_TEST_EXISTS) && !g_file_test (icon_name, G_FILE_TEST_IS_DIR)) {
-                  buf = exo_gdk_pixbuf_new_from_file_at_max_size (icon_name, 16, 16, TRUE, NULL);
+              if (pulseaudio_mpris_get_player_summary (players[i], &player_label, &icon_name, NULL))
+                {
+                  if (g_file_test (icon_name, G_FILE_TEST_EXISTS) && !g_file_test (icon_name, G_FILE_TEST_IS_DIR))
+                    {
+                      GdkPixbuf *buf = gdk_pixbuf_new_from_file (icon_name, NULL);
+                      if (G_LIKELY (buf != NULL))
+                        icon = G_ICON (buf);
+                    }
+
+                  if (G_LIKELY (icon == NULL))
+                    {
+                      if (gtk_icon_theme_has_icon (gtk_icon_theme_get_default (), icon_name))
+                        icon = g_themed_icon_new (icon_name);
+                      else
+                        icon = g_themed_icon_new_with_default_fallbacks ("audio-player");
+                    }
+
+                  gtk_list_store_append (liststore, &iter);
+                  gtk_list_store_set (liststore, &iter,
+                                      0, icon,
+                                      1, player_label,
+                                      2, pulseaudio_config_player_persistent_lookup (dialog->config, players[i]),
+                                      3, pulseaudio_config_player_ignored_lookup (dialog->config, players[i]),
+                                      4, players[i],
+                                      -1);
+
+                  g_free (player_label);
+                  g_free (icon_name);
+                  if (icon != NULL)
+                    g_object_unref (icon);
                 }
-
-                if (!buf) {
-                  GtkIconTheme *icon_theme = gtk_icon_theme_get_default ();
-                  buf = gtk_icon_theme_load_icon (icon_theme,
-                                                  icon_name,
-                                                  16,
-                                                  GTK_ICON_LOOKUP_FORCE_SIZE,
-                                                  NULL);
-                  if (!buf) {
-                    buf = gtk_icon_theme_load_icon (icon_theme,
-                                                  "audio-player",
-                                                  16,
-                                                  GTK_ICON_LOOKUP_FORCE_SIZE,
-                                                  NULL);
-                  }
-                }
-
-                gtk_list_store_append(liststore, &iter);
-                gtk_list_store_set(liststore, &iter,
-                                 0, buf,
-                                 1, players[i],
-                                 2, name,
-                                 3, pulseaudio_config_player_blacklist_lookup(dialog->config, players[i]),
-                                 -1);
-              }
             }
-        }
-      g_strfreev (players);
 
-      object = gtk_builder_get_object(builder, "col_hidden_renderer");
-      g_signal_connect (object, "toggled", (GCallback) pulseaudio_dialog_player_toggled_cb, dialog);
+          g_strfreev (players);
+        }
+
+      object = gtk_builder_get_object(builder, "col_persistent_renderer");
+      g_signal_connect (object, "toggled", (GCallback) pulseaudio_dialog_persistent_toggled_cb, dialog);
+
+      object = gtk_builder_get_object(builder, "col_ignored_renderer");
+      g_signal_connect (object, "toggled", (GCallback) pulseaudio_dialog_ignored_toggled_cb, dialog);
 
       object = gtk_builder_get_object(builder, "clear_players");
       g_signal_connect (object, "clicked", (GCallback) pulseaudio_dialog_clear_players_cb, dialog);
@@ -345,7 +414,7 @@ pulseaudio_dialog_build (PulseaudioDialog *dialog)
 
       object = gtk_builder_get_object(builder, "checkbutton-wnck");
       g_return_if_fail(GTK_IS_CHECK_BUTTON(object));
-#ifdef HAVE_WNCK
+#if defined (HAVE_WNCK) || defined (HAVE_LIBXFCE4WINDOWING)
       g_object_bind_property(G_OBJECT(dialog->config), "enable-wnck",
                              G_OBJECT(object), "active",
                              G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
@@ -372,24 +441,11 @@ static void
 pulseaudio_dialog_help_button_clicked (PulseaudioDialog *dialog,
                                        GtkWidget        *button)
 {
-  #ifndef HAS_ONLINE_HELP
-  gboolean result;
-  #endif
-
   g_return_if_fail (IS_PULSEAUDIO_DIALOG (dialog));
   g_return_if_fail (GTK_IS_BUTTON (button));
   g_return_if_fail (GTK_IS_WINDOW (dialog->dialog));
 
-  #ifdef HAS_ONLINE_HELP
   xfce_dialog_show_help (GTK_WINDOW (dialog->dialog), "pulseaudio-plugin", "start", NULL);
-  #else
-
-  result = g_spawn_command_line_async ("exo-open --launch WebBrowser " PLUGIN_WEBSITE, NULL);
-
-  if (G_UNLIKELY (result == FALSE))
-    g_warning ("Unable to open the following url: %s", PLUGIN_WEBSITE);
-
-  #endif
 }
 
 

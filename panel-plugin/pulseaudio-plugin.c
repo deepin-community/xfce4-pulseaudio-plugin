@@ -47,8 +47,10 @@
 #include "pulseaudio-mpris.h"
 
 
-#ifdef HAVE_KEYBINDER
+#if defined (HAVE_KEYBINDER) && defined (GDK_WINDOWING_X11)
+#define ENABLE_KEYBINDER 1
 #include <keybinder.h>
+#include <gdk/gdkx.h>
 
 #define PULSEAUDIO_PLUGIN_RAISE_VOLUME_KEY  "XF86AudioRaiseVolume"
 #define PULSEAUDIO_PLUGIN_LOWER_VOLUME_KEY  "XF86AudioLowerVolume"
@@ -60,7 +62,9 @@
 #define PULSEAUDIO_PLUGIN_NEXT_KEY          "XF86AudioNext"
 #endif
 
-
+#ifdef HAVE_LIBCANBERRA
+#include <canberra.h>
+#endif
 
 /* prototypes */
 static void             pulseaudio_plugin_init_debug                       (void);
@@ -71,7 +75,7 @@ static void             pulseaudio_plugin_configure_plugin                 (Xfce
 static gboolean         pulseaudio_plugin_size_changed                     (XfcePanelPlugin       *plugin,
                                                                             gint                   size);
 
-#ifdef HAVE_KEYBINDER
+#ifdef ENABLE_KEYBINDER
 static void             pulseaudio_plugin_bind_keys_cb                     (PulseaudioPlugin      *pulseaudio_plugin,
                                                                             PulseaudioConfig      *pulseaudio_config);
 static gboolean         pulseaudio_plugin_bind_keys                        (PulseaudioPlugin      *pulseaudio_plugin);
@@ -123,6 +127,10 @@ struct _PulseaudioPlugin
 
   /* mpris */
   PulseaudioMpris     *mpris;
+
+#ifdef HAVE_LIBCANBERRA
+  ca_context          *canberra;
+#endif
 };
 
 
@@ -150,8 +158,6 @@ pulseaudio_plugin_class_init (PulseaudioPluginClass *klass)
 static void
 pulseaudio_plugin_init (PulseaudioPlugin *pulseaudio_plugin)
 {
-  g_log_set_always_fatal (G_LOG_LEVEL_ERROR);
-
   /* initialize debug logging */
   pulseaudio_plugin_init_debug ();
   pulseaudio_debug("Pulseaudio Panel Plugin initialized");
@@ -163,6 +169,10 @@ pulseaudio_plugin_init (PulseaudioPlugin *pulseaudio_plugin)
 #endif
 
   pulseaudio_plugin->mpris             = NULL;
+
+#ifdef HAVE_LIBCANBERRA
+  pulseaudio_plugin->canberra          = NULL;
+#endif
 }
 
 
@@ -172,11 +182,30 @@ pulseaudio_plugin_free_data (XfcePanelPlugin *plugin)
 {
   PulseaudioPlugin *pulseaudio_plugin = PULSEAUDIO_PLUGIN (plugin);
 
-#ifdef HAVE_KEYBINDER
+  if (pulseaudio_plugin->volume)
+    g_object_unref (pulseaudio_plugin->volume);
+
+  if (pulseaudio_plugin->dialog)
+    g_object_unref (pulseaudio_plugin->dialog);
+
+#ifdef ENABLE_KEYBINDER
   /* release keybindings */
   pulseaudio_plugin_unbind_keys (pulseaudio_plugin);
   pulseaudio_plugin_unbind_multimedia_keys (pulseaudio_plugin);
 #endif
+#ifdef HAVE_MPRIS2
+  if (pulseaudio_plugin->mpris)
+    g_object_unref (pulseaudio_plugin->mpris);
+#endif
+#ifdef HAVE_LIBCANBERRA
+  if (pulseaudio_plugin->canberra)
+    ca_context_destroy (pulseaudio_plugin->canberra);
+#endif
+#ifdef HAVE_LIBNOTIFY
+  if (pulseaudio_plugin->notify)
+    g_object_unref (pulseaudio_plugin->notify);
+#endif
+
 }
 
 
@@ -217,8 +246,6 @@ pulseaudio_plugin_init_debug (void)
 static void
 pulseaudio_plugin_show_about (XfcePanelPlugin *plugin)
 {
-  GdkPixbuf *icon;
-
   const gchar *auth[] =
     {
       "Andrzej Radecki <andrzejr@xfce.org>",
@@ -228,25 +255,22 @@ pulseaudio_plugin_show_about (XfcePanelPlugin *plugin)
       "Viktor Odintsev <zakhams@gmail.com>",
       "Matthieu Mota <matthieumota@gmail.com>",
       "Sean Davis <bluesabre@xfce.org>",
+      "Błażej Szczygieł <mumei6102@gmail.com>",
       NULL
     };
 
   g_return_if_fail (IS_PULSEAUDIO_PLUGIN (plugin));
 
-  icon = xfce_panel_pixbuf_from_source ("xfce4-pulseaudio-plugin", NULL, 32);
   gtk_show_about_dialog (NULL,
-                         "logo",         icon,
-                         "license",      xfce_get_license_text (XFCE_LICENSE_TEXT_GPL),
-                         "version",      PACKAGE_VERSION,
-                         "program-name", PACKAGE_NAME,
-                         "comments",     _("Adjust the audio volume of the PulseAudio sound system"),
-                         "website",      "https://docs.xfce.org/panel-plugins/xfce4-pulseaudio-plugin",
-                         "copyright",    _("Copyright \xc2\xa9 2014-2020 Andrzej Radecki et al.\n"),
-                         "authors",      auth,
+                         "logo-icon-name", "xfce4-pulseaudio-plugin",
+                         "license",        xfce_get_license_text (XFCE_LICENSE_TEXT_GPL),
+                         "version",        PACKAGE_VERSION,
+                         "program-name",   PACKAGE_NAME,
+                         "comments",       _("Adjust the audio volume of the PulseAudio sound system"),
+                         "website",        "https://docs.xfce.org/panel-plugins/xfce4-pulseaudio-plugin",
+                         "copyright",      "Copyright \xc2\xa9 2014-2023 The Xfce development team",
+                         "authors",        auth,
                          NULL);
-
-  if (icon)
-    g_object_unref (G_OBJECT (icon));
 }
 
 
@@ -292,7 +316,7 @@ pulseaudio_plugin_size_changed (XfcePanelPlugin *plugin,
 
 
 
-#ifdef HAVE_KEYBINDER
+#ifdef ENABLE_KEYBINDER
 static void
 pulseaudio_plugin_bind_keys_cb (PulseaudioPlugin      *pulseaudio_plugin,
                                 PulseaudioConfig      *pulseaudio_config)
@@ -310,14 +334,14 @@ pulseaudio_plugin_bind_keys_cb (PulseaudioPlugin      *pulseaudio_plugin,
 static gboolean
 pulseaudio_plugin_bind_keys (PulseaudioPlugin      *pulseaudio_plugin)
 {
-  gboolean success;
+  gboolean success = TRUE;
   g_return_val_if_fail (IS_PULSEAUDIO_PLUGIN (pulseaudio_plugin), FALSE);
   pulseaudio_debug ("Grabbing volume control keys");
 
-  success = (keybinder_bind (PULSEAUDIO_PLUGIN_LOWER_VOLUME_KEY, pulseaudio_plugin_volume_key_pressed, pulseaudio_plugin) &&
-             keybinder_bind (PULSEAUDIO_PLUGIN_RAISE_VOLUME_KEY, pulseaudio_plugin_volume_key_pressed, pulseaudio_plugin) &&
-             keybinder_bind (PULSEAUDIO_PLUGIN_MUTE_KEY, pulseaudio_plugin_mute_pressed, pulseaudio_plugin) &&
-             keybinder_bind (PULSEAUDIO_PLUGIN_MIC_MUTE_KEY, pulseaudio_plugin_mic_mute_pressed, pulseaudio_plugin));
+  success &= keybinder_bind (PULSEAUDIO_PLUGIN_LOWER_VOLUME_KEY, pulseaudio_plugin_volume_key_pressed, pulseaudio_plugin);
+  success &= keybinder_bind (PULSEAUDIO_PLUGIN_RAISE_VOLUME_KEY, pulseaudio_plugin_volume_key_pressed, pulseaudio_plugin);
+  success &= keybinder_bind (PULSEAUDIO_PLUGIN_MUTE_KEY, pulseaudio_plugin_mute_pressed, pulseaudio_plugin);
+  success &= keybinder_bind (PULSEAUDIO_PLUGIN_MIC_MUTE_KEY, pulseaudio_plugin_mic_mute_pressed, pulseaudio_plugin);
 
   if (!success)
     g_warning ("Could not have grabbed volume control keys. Is another volume control application (xfce4-volumed) running?");
@@ -339,8 +363,6 @@ pulseaudio_plugin_unbind_keys (PulseaudioPlugin      *pulseaudio_plugin)
   keybinder_unbind (PULSEAUDIO_PLUGIN_MIC_MUTE_KEY, pulseaudio_plugin_mic_mute_pressed);
 }
 
-
-
 static void
 pulseaudio_plugin_volume_key_pressed (const char            *keystring,
                                       void                  *user_data)
@@ -348,13 +370,25 @@ pulseaudio_plugin_volume_key_pressed (const char            *keystring,
   PulseaudioPlugin *pulseaudio_plugin = PULSEAUDIO_PLUGIN (user_data);
   gdouble           volume            = pulseaudio_volume_get_volume (pulseaudio_plugin->volume);
   gdouble           volume_step       = pulseaudio_config_get_volume_step (pulseaudio_plugin->config) / 100.0;
+  gboolean          notify            = pulseaudio_volume_get_show_notifications (pulseaudio_plugin->volume, VOLUME_NOTIFICATIONS_OUTPUT);
 
   pulseaudio_debug ("%s pressed", keystring);
 
-  if (strcmp (keystring, PULSEAUDIO_PLUGIN_RAISE_VOLUME_KEY) == 0)
+  if (strcmp (keystring, PULSEAUDIO_PLUGIN_RAISE_VOLUME_KEY) == 0) {
     pulseaudio_volume_set_volume (pulseaudio_plugin->volume, MIN (volume + volume_step, MAX (volume, 1.0)));
-  else if (strcmp (keystring, PULSEAUDIO_PLUGIN_LOWER_VOLUME_KEY) == 0)
-    pulseaudio_volume_set_volume (pulseaudio_plugin->volume, volume - volume_step);
+#ifdef HAVE_LIBNOTIFY
+    /* Also send notification when volume is already at 100% */
+    if (notify && volume > 1.0 - 2e-3)
+      pulseaudio_notify_volume_changed (pulseaudio_plugin->notify, TRUE, pulseaudio_plugin->volume);
+#endif
+  } else if (strcmp (keystring, PULSEAUDIO_PLUGIN_LOWER_VOLUME_KEY) == 0) {
+    pulseaudio_volume_set_volume (pulseaudio_plugin->volume, MAX (0.0, volume - volume_step));
+#ifdef HAVE_LIBNOTIFY
+    /* Also send notification when volume is already at 0% */
+    if (notify && volume < 2e-3)
+      pulseaudio_notify_volume_changed (pulseaudio_plugin->notify, TRUE, pulseaudio_plugin->volume);
+#endif
+  }
 }
 
 
@@ -402,14 +436,14 @@ pulseaudio_plugin_bind_multimedia_keys_cb (PulseaudioPlugin      *pulseaudio_plu
 static gboolean
 pulseaudio_plugin_bind_multimedia_keys (PulseaudioPlugin      *pulseaudio_plugin)
 {
-  gboolean success;
+  gboolean success = TRUE;
   g_return_val_if_fail (IS_PULSEAUDIO_PLUGIN (pulseaudio_plugin), FALSE);
   pulseaudio_debug ("Grabbing multimedia control keys");
 
-  success = (keybinder_bind (PULSEAUDIO_PLUGIN_PLAY_KEY, pulseaudio_plugin_play_key_pressed, pulseaudio_plugin) &&
-             keybinder_bind (PULSEAUDIO_PLUGIN_STOP_KEY, pulseaudio_plugin_stop_key_pressed, pulseaudio_plugin) &&
-             keybinder_bind (PULSEAUDIO_PLUGIN_PREV_KEY, pulseaudio_plugin_prev_key_pressed, pulseaudio_plugin) &&
-             keybinder_bind (PULSEAUDIO_PLUGIN_NEXT_KEY, pulseaudio_plugin_next_key_pressed, pulseaudio_plugin));
+  success &= keybinder_bind (PULSEAUDIO_PLUGIN_PLAY_KEY, pulseaudio_plugin_play_key_pressed, pulseaudio_plugin);
+  success &= keybinder_bind (PULSEAUDIO_PLUGIN_STOP_KEY, pulseaudio_plugin_stop_key_pressed, pulseaudio_plugin);
+  success &= keybinder_bind (PULSEAUDIO_PLUGIN_PREV_KEY, pulseaudio_plugin_prev_key_pressed, pulseaudio_plugin);
+  success &= keybinder_bind (PULSEAUDIO_PLUGIN_NEXT_KEY, pulseaudio_plugin_next_key_pressed, pulseaudio_plugin);
 
   if (!success)
     g_warning ("Could not have grabbed multimedia control keys.");
@@ -486,6 +520,26 @@ pulseaudio_plugin_next_key_pressed (const char            *keystring,
 
 
 
+#ifdef HAVE_LIBCANBERRA
+void
+pulseaudio_plugin_play_sound (PulseaudioPlugin      *pulseaudio_plugin,
+                              const char            *event_id,
+                              const char            *event_desc)
+{
+  pulseaudio_debug("play %s", event_id);
+
+  if (pulseaudio_config_get_play_sound (pulseaudio_plugin->config))
+    {
+      ca_context_play (pulseaudio_plugin->canberra, 0,
+                       CA_PROP_EVENT_ID, event_id,
+                       CA_PROP_EVENT_DESCRIPTION, event_desc,
+                       NULL);
+    }
+}
+#endif
+
+
+
 static void
 pulseaudio_plugin_construct (XfcePanelPlugin *plugin)
 {
@@ -505,27 +559,23 @@ pulseaudio_plugin_construct (XfcePanelPlugin *plugin)
   /* instantiate preference dialog builder */
   pulseaudio_plugin->dialog = pulseaudio_dialog_new (pulseaudio_plugin->config);
 
-#ifdef HAVE_KEYBINDER
-  /* Initialize libkeybinder */
-  keybinder_init ();
-  g_signal_connect_swapped (G_OBJECT (pulseaudio_plugin->config), "notify::enable-keyboard-shortcuts",
-                            G_CALLBACK (pulseaudio_plugin_bind_keys_cb), pulseaudio_plugin);
-  g_signal_connect_swapped (G_OBJECT (pulseaudio_plugin->config), "notify::enable-multimedia-keys",
-                            G_CALLBACK (pulseaudio_plugin_bind_multimedia_keys_cb), pulseaudio_plugin);
-
-  if (pulseaudio_config_get_enable_keyboard_shortcuts (pulseaudio_plugin->config))
-    pulseaudio_plugin_bind_keys(pulseaudio_plugin);
-  else
-    pulseaudio_plugin_unbind_keys(pulseaudio_plugin);
-
-  if (pulseaudio_config_get_enable_multimedia_keys (pulseaudio_plugin->config))
-    pulseaudio_plugin_bind_multimedia_keys(pulseaudio_plugin);
-  else
-    pulseaudio_plugin_unbind_multimedia_keys(pulseaudio_plugin);
+#ifdef ENABLE_KEYBINDER
+  if (GDK_IS_X11_DISPLAY (gdk_display_get_default ()))
+    {
+      /* Initialize libkeybinder */
+      keybinder_init ();
+      g_signal_connect_swapped (G_OBJECT (pulseaudio_plugin->config), "notify::enable-keyboard-shortcuts",
+                                G_CALLBACK (pulseaudio_plugin_bind_keys_cb), pulseaudio_plugin);
+      g_signal_connect_swapped (G_OBJECT (pulseaudio_plugin->config), "notify::enable-multimedia-keys",
+                                G_CALLBACK (pulseaudio_plugin_bind_multimedia_keys_cb), pulseaudio_plugin);
+      pulseaudio_plugin_bind_keys_cb (pulseaudio_plugin, NULL);
+      pulseaudio_plugin_bind_multimedia_keys_cb (pulseaudio_plugin, NULL);
+    }
 #endif
 
   /* volume controller */
-  pulseaudio_plugin->volume = pulseaudio_volume_new (pulseaudio_plugin->config);
+  pulseaudio_plugin->volume = pulseaudio_volume_new (pulseaudio_plugin,
+                                                     pulseaudio_plugin->config);
 
   /* initialize mpris support */
 #ifdef HAVE_MPRIS2
@@ -543,6 +593,11 @@ pulseaudio_plugin_construct (XfcePanelPlugin *plugin)
   pulseaudio_plugin->notify = pulseaudio_notify_new (pulseaudio_plugin->config,
                                                      pulseaudio_plugin->volume,
                                                      pulseaudio_plugin->button);
+#endif
+
+  /* initialize canberra support */
+#ifdef HAVE_LIBCANBERRA
+  ca_context_create (&pulseaudio_plugin->canberra);
 #endif
 
   gtk_container_add (GTK_CONTAINER (plugin), GTK_WIDGET (pulseaudio_plugin->button));

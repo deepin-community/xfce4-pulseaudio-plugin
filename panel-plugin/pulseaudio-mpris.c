@@ -38,8 +38,9 @@ struct _PulseaudioMpris
 
   GDBusConnection  *dbus_connection;
   GHashTable       *players;
+  GHashTable       *players_by_dbus_name;
 
-  guint             player_timer_id;
+  guint             dbus_signal_id;
 };
 
 struct _PulseaudioMprisClass
@@ -68,50 +69,6 @@ G_DEFINE_TYPE (PulseaudioMpris, pulseaudio_mpris, G_TYPE_OBJECT)
 
 
 static PulseaudioMpris *mpris_instance;
-
-
-
-static gchar *
-find_desktop_entry (const gchar *player_name)
-{
-  GKeyFile  *key_file;
-  gchar     *file = NULL;
-  gchar     *filename = NULL;
-
-  file = g_strconcat ("applications/", player_name, ".desktop", NULL);
-
-  key_file = g_key_file_new();
-  if (g_key_file_load_from_data_dirs (key_file, file, NULL, G_KEY_FILE_NONE, NULL))
-    {
-      filename = g_strconcat (player_name, ".desktop", NULL);
-    }
-  else
-    {
-      /* Support reverse domain name (RDN) formatted launchers. */
-      gchar ***results = g_desktop_app_info_search (player_name);
-      gint i, j;
-
-      for (i = 0; results[i]; i++)
-        {
-          for (j = 0; results[i][j]; j++)
-            {
-              if (filename == NULL)
-                {
-                  filename = g_strdup (results[i][j]);
-                }
-            }
-          g_strfreev (results[i]);
-      }
-      g_free (results);
-    }
-
-  g_key_file_free (key_file);
-
-  if (file)
-    g_free (file);
-
-  return filename;
-}
 
 
 
@@ -149,7 +106,7 @@ player_is_usable (PulseaudioMpris *mpris,
                                         g_variant_new ("(s)", "org.mpris.MediaPlayer2"),
                                         G_VARIANT_TYPE ("(a{sv})"),
                                         G_DBUS_CALL_FLAGS_NONE,
-                                        -1,
+                                        5000,
                                         NULL,
                                         NULL);
 
@@ -169,7 +126,7 @@ player_is_usable (PulseaudioMpris *mpris,
 }
 
 
-gchar **
+static gchar **
 pulseaudio_mpris_get_available_players (PulseaudioMpris *mpris)
 {
   GError *error = NULL;
@@ -192,8 +149,8 @@ pulseaudio_mpris_get_available_players (PulseaudioMpris *mpris)
                                    &error);
   if (error)
     {
-      g_critical ("Could not get a list of names registered on the session bus, %s",
-                  error ? error->message : "no error given");
+      g_warning ("Could not get a list of names registered on the session bus, %s",
+                 error ? error->message : "no error given");
       g_clear_error (&error);
       return NULL;
     }
@@ -227,6 +184,38 @@ pulseaudio_mpris_get_available_players (PulseaudioMpris *mpris)
 
 
 static void
+pulseaudio_mpris_player_connection_cb (PulseaudioMprisPlayer *player,
+                                       gchar                 *sender_name,
+                                       gpointer               user_data)
+{
+  PulseaudioMpris *mpris = user_data;
+  const gchar     *player_dbus_name;
+
+  g_return_if_fail (IS_PULSEAUDIO_MPRIS (mpris));
+
+  player = g_object_ref (player);
+
+  player_dbus_name = pulseaudio_mpris_player_get_dbus_name (player);
+
+  if (!pulseaudio_mpris_player_is_connected (player))
+    {
+      g_hash_table_remove (mpris->players, pulseaudio_mpris_player_get_player (player));
+      g_hash_table_remove (mpris->players_by_dbus_name, player_dbus_name);
+    }
+  else if (G_LIKELY (!g_hash_table_contains (mpris->players_by_dbus_name, (gpointer) player_dbus_name)))
+    {
+      g_hash_table_insert (mpris->players_by_dbus_name, g_strdup (player_dbus_name), g_object_ref (player));
+      pulseaudio_config_add_known_player (mpris->config, player_dbus_name);
+    }
+
+  g_signal_emit (mpris, signals[UPDATE], 0, player_dbus_name);
+
+  g_object_unref (player);
+}
+
+
+
+static void
 pulseaudio_mpris_player_update_cb (PulseaudioMprisPlayer *player,
                                    gchar                 *sender_name,
                                    gpointer               user_data)
@@ -235,7 +224,7 @@ pulseaudio_mpris_player_update_cb (PulseaudioMprisPlayer *player,
 
   g_return_if_fail (IS_PULSEAUDIO_MPRIS (mpris));
 
-  g_signal_emit (mpris, signals[UPDATE], 0, pulseaudio_mpris_player_get_player (player));
+  g_signal_emit (mpris, signals[UPDATE], 0, pulseaudio_mpris_player_get_dbus_name (player));
 }
 
 
@@ -248,43 +237,57 @@ pulseaudio_mpris_player_metadata_cb (PulseaudioMprisPlayer *player,
 
   g_return_if_fail (IS_PULSEAUDIO_MPRIS (mpris));
 
-  g_signal_emit (mpris, signals[UPDATE], 0, pulseaudio_mpris_player_get_player (player));
+  g_signal_emit (mpris, signals[UPDATE], 0, pulseaudio_mpris_player_get_dbus_name (player));
 }
 
 
 
-static gboolean
-pulseaudio_mpris_tick_cb (gpointer user_data)
+static void
+pulseaudio_mpris_manage_players (PulseaudioMpris *mpris)
 {
-  PulseaudioMpris        *mpris = user_data;
   PulseaudioMprisPlayer  *player;
   gchar                 **players;
-  guint                   i = 0;
+  guint                   i;
+  guint                   num_players;
 
   players = pulseaudio_mpris_get_available_players (mpris);
   if (players == NULL)
-    return TRUE;
+    return;
 
-  for (i = 0; i < g_strv_length (players); i++)
+  num_players = g_strv_length (players);
+  for (i = 0; i < num_players; i++)
     {
-      if (!g_hash_table_contains (mpris->players, players[i]))
-        {
-          player = pulseaudio_mpris_player_new (players[i]);
+      if (g_hash_table_contains (mpris->players, players[i]))
+        continue;
 
-          g_signal_connect (player, "connection", G_CALLBACK (pulseaudio_mpris_player_update_cb), mpris);
-          g_signal_connect (player, "playback-status", G_CALLBACK (pulseaudio_mpris_player_update_cb), mpris);
-          g_signal_connect (player, "metadata", G_CALLBACK (pulseaudio_mpris_player_metadata_cb), mpris);
+      player = pulseaudio_mpris_player_new (players[i]);
+      if (!player)
+        continue;
 
-          g_hash_table_insert (mpris->players, g_strdup (players[i]), player);
+      g_signal_connect (player, "connection", G_CALLBACK (pulseaudio_mpris_player_connection_cb), mpris);
+      g_signal_connect (player, "playback-status", G_CALLBACK (pulseaudio_mpris_player_update_cb), mpris);
+      g_signal_connect (player, "metadata", G_CALLBACK (pulseaudio_mpris_player_metadata_cb), mpris);
 
-          pulseaudio_config_add_mpris_player (mpris->config, players[i]);
-        }
+      g_hash_table_insert (mpris->players, g_strdup (players[i]), player);
     }
 
   if (players != NULL)
     g_strfreev (players);
+}
 
-  return TRUE;
+
+
+static void
+pulseaudio_mpris_changed_cb (GDBusConnection *connection,
+                             const gchar *sender_name,
+                             const gchar *object_path,
+                             const gchar *interface_name,
+                             const gchar *signal_name,
+                             GVariant *parameters,
+                             gpointer user_data)
+{
+  PulseaudioMpris        *mpris = user_data;
+  pulseaudio_mpris_manage_players (mpris);
 }
 
 
@@ -294,7 +297,6 @@ pulseaudio_mpris_get_player_snapshot (PulseaudioMpris  *mpris,
                                       const gchar      *name,
                                       gchar           **title,
                                       gchar           **artist,
-                                      gboolean         *is_running,
                                       gboolean         *is_playing,
                                       gboolean         *is_stopped,
                                       gboolean         *can_play,
@@ -305,53 +307,42 @@ pulseaudio_mpris_get_player_snapshot (PulseaudioMpris  *mpris,
                                       GList           **playlists)
 {
   PulseaudioMprisPlayer *player;
-  player = PULSEAUDIO_MPRIS_PLAYER (g_hash_table_lookup (mpris->players, name));
+  player = PULSEAUDIO_MPRIS_PLAYER (g_hash_table_lookup (mpris->players_by_dbus_name, name));
 
-  if (player != NULL)
+  if (player == NULL || G_UNLIKELY (!pulseaudio_mpris_player_is_connected (player)))
+    return FALSE;
+
+  *title = g_strdup (pulseaudio_mpris_player_get_title (player));
+  *artist = g_strdup (pulseaudio_mpris_player_get_artist (player));
+
+  *is_playing         = pulseaudio_mpris_player_is_playing (player);
+  *is_stopped         = pulseaudio_mpris_player_is_stopped (player);
+  *can_play           = pulseaudio_mpris_player_can_play (player);
+  *can_pause          = pulseaudio_mpris_player_can_pause (player);
+  *can_go_previous    = pulseaudio_mpris_player_can_go_previous (player);
+  *can_go_next        = pulseaudio_mpris_player_can_go_next (player);
+  *can_raise          = pulseaudio_mpris_player_can_raise (player);
+  if (playlists)
+    *playlists        = pulseaudio_mpris_player_get_playlists (player);
+
+  if (*title && **title == '\0')
     {
-      if (pulseaudio_mpris_player_is_connected (player))
-        {
-          *title = g_strdup(pulseaudio_mpris_player_get_title (player));
-          *artist = g_strdup(pulseaudio_mpris_player_get_artist (player));
-
-          *is_running         = TRUE;
-          *is_playing         = pulseaudio_mpris_player_is_playing (player);
-          *is_stopped         = pulseaudio_mpris_player_is_stopped (player);
-          *can_play           = pulseaudio_mpris_player_can_play (player);
-          *can_pause          = pulseaudio_mpris_player_can_pause (player);
-          *can_go_previous    = pulseaudio_mpris_player_can_go_previous (player);
-          *can_go_next        = pulseaudio_mpris_player_can_go_next (player);
-          *can_raise          = pulseaudio_mpris_player_can_raise (player);
-          *playlists          = pulseaudio_mpris_player_get_playlists (player);
-        }
-      else
-        {
-          *title = g_strdup(pulseaudio_mpris_player_get_player_title (player));
-          *artist = g_strdup("Not currently playing");
-
-          *is_running         = FALSE;
-          *is_playing         = FALSE;
-          *is_stopped         = TRUE;
-          *can_play           = FALSE;
-          *can_pause          = FALSE;
-          *can_go_previous    = FALSE;
-          *can_go_next        = FALSE;
-          *can_raise          = FALSE;
-          *playlists          = NULL;
-        }
-      if (*title == NULL || g_strcmp0 (*title, "") == 0)
-        *title = g_strdup(pulseaudio_mpris_player_get_player_title (player));
-      return TRUE;
+      g_free (*title);
+      *title = NULL;
+    }
+  if (*title == NULL)
+    {
+      *title = g_strdup (pulseaudio_mpris_player_get_player_label (player));
     }
 
-  return FALSE;
+  return TRUE;
 }
 
 
 
 static gboolean
-pulseaudio_mpris_get_player_summary_from_desktop (const gchar  *player_id,
-                                                  gchar       **name,
+pulseaudio_mpris_get_player_summary_from_desktop (const gchar  *player_name,
+                                                  gchar       **player_label,
                                                   gchar       **icon_name,
                                                   gchar       **full_path)
 {
@@ -359,11 +350,12 @@ pulseaudio_mpris_get_player_summary_from_desktop (const gchar  *player_id,
   gchar     *file;
   gchar     *filename;
   gchar     *path;
+  gboolean   ret = FALSE;
 
-  filename = find_desktop_entry (player_id);
+  filename = pulseaudio_mpris_player_find_desktop_entry (player_name);
   if (filename == NULL)
     {
-      return FALSE;
+      return ret;
     }
 
   file = g_strconcat("applications/", filename, NULL);
@@ -372,41 +364,43 @@ pulseaudio_mpris_get_player_summary_from_desktop (const gchar  *player_id,
   key_file = g_key_file_new();
   if (g_key_file_load_from_data_dirs (key_file, file, &path, G_KEY_FILE_NONE, NULL))
     {
-      *name = g_key_file_get_string (key_file, "Desktop Entry", "Name", NULL);
+      *player_label = g_key_file_get_locale_string (key_file, "Desktop Entry", "Name", NULL, NULL);
+      if (G_UNLIKELY (*player_label == NULL))
+        *player_label = g_strdup (player_name);
       *icon_name = g_key_file_get_string (key_file, "Desktop Entry", "Icon", NULL);
-      *full_path = g_strdup (path);
+      if (full_path)
+        *full_path = g_strdup (path);
       g_free (path);
+      ret = TRUE;
     }
 
   g_key_file_free (key_file);
   g_free (file);
 
-  return TRUE;
+  return ret;
 }
 
 
 
 gboolean
-pulseaudio_mpris_get_player_summary (const gchar  *player_id,
-                                     gchar       **name,
+pulseaudio_mpris_get_player_summary (const gchar  *player_name,
+                                     gchar       **player_label,
                                      gchar       **icon_name,
                                      gchar       **full_path)
 {
   PulseaudioMprisPlayer *player;
-  player = PULSEAUDIO_MPRIS_PLAYER (g_hash_table_lookup (mpris_instance->players, player_id));
+  player = PULSEAUDIO_MPRIS_PLAYER (g_hash_table_lookup (mpris_instance->players_by_dbus_name, player_name));
 
   if (player == NULL)
-    return pulseaudio_mpris_get_player_summary_from_desktop (player_id, name, icon_name, full_path);
+    return pulseaudio_mpris_get_player_summary_from_desktop (player_name, player_label, icon_name, full_path);
 
-  *name = g_strdup (pulseaudio_mpris_player_get_player_title (player));
+  if (G_UNLIKELY (!pulseaudio_mpris_player_is_connected (player)))
+    return FALSE;
+
+  *player_label = g_strdup (pulseaudio_mpris_player_get_player_label (player));
   *icon_name = g_strdup (pulseaudio_mpris_player_get_icon_name (player));
-  *full_path = g_strdup (pulseaudio_mpris_player_get_full_path (player));
-
-  if (*full_path == NULL)
-    return FALSE;
-
-  if (!pulseaudio_mpris_player_is_connected (player) && !pulseaudio_mpris_player_can_launch (player))
-    return FALSE;
+  if (full_path)
+    *full_path = g_strdup (pulseaudio_mpris_player_get_full_path (player));
 
   return TRUE;
 }
@@ -422,15 +416,12 @@ pulseaudio_mpris_notify_player (PulseaudioMpris  *mpris,
 
   g_return_val_if_fail (IS_PULSEAUDIO_MPRIS (mpris), FALSE);
 
-  player = g_hash_table_lookup (mpris->players, name);
+  player = g_hash_table_lookup (mpris->players_by_dbus_name, name);
 
-  if (player != NULL)
+  if (player != NULL && G_LIKELY (pulseaudio_mpris_player_is_connected (player)))
     {
-      if (pulseaudio_mpris_player_is_connected (player))
-        {
-          pulseaudio_mpris_player_call_player_method (player, message);
-          return TRUE;
-        }
+      pulseaudio_mpris_player_call_player_method (player, message, TRUE);
+      return TRUE;
     }
 
   return FALSE;
@@ -443,24 +434,51 @@ pulseaudio_mpris_notify_any_player (PulseaudioMpris *mpris,
                                     const gchar     *message)
 {
   PulseaudioMprisPlayer *player;
+  PulseaudioMprisPlayer *recent_player = NULL;
   GHashTableIter iter;
   const gchar *key;
+  gint64 timestamp;
+  gint64 highest_timestamp = 0;
   gboolean found = FALSE;
+  gboolean to_all;
 
   g_return_val_if_fail(IS_PULSEAUDIO_MPRIS(mpris), FALSE);
 
-  g_hash_table_iter_init (&iter, mpris->players);
+  to_all = pulseaudio_config_get_multimedia_keys_to_all (mpris->config);
+
+  g_hash_table_iter_init (&iter, mpris->players_by_dbus_name);
   while (g_hash_table_iter_next(&iter, (gpointer *) &key, (gpointer) &player))
     {
-      if (player != NULL)
+      if (player == NULL)
+        continue;
+
+      if (G_UNLIKELY (!pulseaudio_mpris_player_is_connected (player)))
+        continue;
+
+      if (pulseaudio_config_player_ignored_lookup (mpris->config, key))
+        continue;
+
+      if (to_all)
         {
-          if (pulseaudio_mpris_player_is_connected(player))
+          pulseaudio_mpris_player_call_player_method (player, message, FALSE);
+          found = TRUE;
+        }
+      else
+        {
+          timestamp = pulseaudio_mpris_player_get_timestamp (player);
+          if (timestamp > highest_timestamp || !recent_player)
             {
-              pulseaudio_mpris_player_call_player_method(player, message);
-              found = TRUE;
+              highest_timestamp = timestamp;
+              recent_player = player;
             }
         }
     }
+
+    if (recent_player)
+      {
+        pulseaudio_mpris_player_call_player_method (recent_player, message, FALSE);
+        found = TRUE;
+      }
 
   return found;
 }
@@ -476,15 +494,12 @@ pulseaudio_mpris_activate_playlist (PulseaudioMpris *mpris,
 
   g_return_val_if_fail(IS_PULSEAUDIO_MPRIS(mpris), FALSE);
 
-  player = g_hash_table_lookup(mpris->players, name);
+  player = g_hash_table_lookup(mpris->players_by_dbus_name, name);
 
-  if (player != NULL)
+  if (player != NULL && G_LIKELY (pulseaudio_mpris_player_is_connected (player)))
   {
-    if (pulseaudio_mpris_player_is_connected (player))
-    {
-      pulseaudio_mpris_player_activate_playlist (player, playlist);
-      return TRUE;
-    }
+    pulseaudio_mpris_player_activate_playlist (player, playlist);
+    return TRUE;
   }
 
   return FALSE;
@@ -495,8 +510,6 @@ pulseaudio_mpris_activate_playlist (PulseaudioMpris *mpris,
 static void
 pulseaudio_mpris_init (PulseaudioMpris *mpris)
 {
-  mpris->config            = NULL;
-  mpris->dbus_connection   = NULL;
 }
 
 
@@ -508,11 +521,15 @@ pulseaudio_mpris_finalize (GObject *object)
 
   mpris = PULSEAUDIO_MPRIS (object);
 
-  mpris->config            = NULL;
-  mpris->dbus_connection   = NULL;
+  mpris_instance = NULL;
+
+  if (mpris->dbus_signal_id != 0 && mpris->dbus_connection != NULL)
+    g_dbus_connection_signal_unsubscribe (mpris->dbus_connection, mpris->dbus_signal_id);
 
   if (mpris->players != NULL)
     g_hash_table_destroy (mpris->players);
+  if (mpris->players_by_dbus_name != NULL)
+    g_hash_table_destroy (mpris->players_by_dbus_name);
 
   (*G_OBJECT_CLASS (pulseaudio_mpris_parent_class)->finalize) (object);
 }
@@ -528,20 +545,35 @@ pulseaudio_mpris_new (PulseaudioConfig *config)
 
   g_return_val_if_fail (IS_PULSEAUDIO_CONFIG (config), NULL);
 
+  if (mpris_instance)
+    return NULL;
+
   gconnection = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &gerror);
   if (gconnection == NULL)
     {
       g_message ("Failed to get session bus: %s", gerror->message);
       g_error_free (gerror);
-      gerror = NULL;
+      return NULL;
     }
 
   mpris = g_object_new (TYPE_PULSEAUDIO_MPRIS, NULL);
 
   mpris->config = config;
   mpris->dbus_connection = gconnection;
-  mpris->players = g_hash_table_new_full (g_str_hash, g_str_equal, (GDestroyNotify)g_free, (GDestroyNotify)g_free);
-  mpris->player_timer_id = g_timeout_add_seconds (1, pulseaudio_mpris_tick_cb, mpris);
+  mpris->players = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_object_unref);
+  mpris->players_by_dbus_name = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_object_unref);
+  mpris->dbus_signal_id = g_dbus_connection_signal_subscribe (gconnection,
+                                                              "org.freedesktop.DBus",
+                                                              "org.freedesktop.DBus",
+                                                              "NameOwnerChanged",
+                                                              "/org/freedesktop/DBus",
+                                                              "org.mpris.MediaPlayer2",
+                                                              G_DBUS_SIGNAL_FLAGS_MATCH_ARG0_NAMESPACE,
+                                                              pulseaudio_mpris_changed_cb,
+                                                              mpris,
+                                                              NULL);
+  if (mpris->dbus_signal_id != 0)
+    pulseaudio_mpris_manage_players (mpris);
 
   mpris_instance = mpris;
 

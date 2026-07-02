@@ -134,7 +134,7 @@ pulseaudio_notify_init (PulseaudioNotify *notify)
       node = g_list_find_custom (caps_list, LAYOUT_ICON_ONLY, (GCompareFunc) g_strcmp0);
       if (!node)
         notify->gauge_notifications = FALSE;
-      g_list_free (caps_list);
+      g_list_free_full (caps_list, g_free);
     }
   notify->notification = notify_notification_new ("xfce4-pulseaudio-plugin", NULL, NULL);
   notify_notification_set_timeout (notify->notification, 2000);
@@ -225,7 +225,7 @@ pulseaudio_notify_notify (PulseaudioNotify *notify, gboolean mic)
     {
       notify_notification_set_hint (notification,
                                     "value",
-                                    g_variant_new_int32(volume_i));
+                                    g_variant_new_int32 (MIN (100, volume_i)));
       notify_notification_set_hint (notification,
                                     "x-canonical-private-synchronous",
                                     g_variant_new_string(""));
@@ -240,7 +240,7 @@ pulseaudio_notify_notify (PulseaudioNotify *notify, gboolean mic)
 
 
 
-static void
+void
 pulseaudio_notify_volume_changed (PulseaudioNotify  *notify,
                                   gboolean           should_notify,
                                   PulseaudioVolume  *volume)
@@ -285,7 +285,7 @@ pulseaudio_notify_new (PulseaudioConfig *config,
   notify->volume_changed_id =
     g_signal_connect_swapped (G_OBJECT (notify->volume), "volume-changed",
                               G_CALLBACK (pulseaudio_notify_volume_changed), notify);
-  notify->volume_changed_id =
+  notify->volume_mic_changed_id =
     g_signal_connect_swapped (G_OBJECT (notify->volume), "volume-mic-changed",
                               G_CALLBACK (pulseaudio_notify_volume_mic_changed), notify);
 

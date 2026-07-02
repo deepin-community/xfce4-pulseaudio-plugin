@@ -61,6 +61,15 @@ static const char *icons[] = {
   NULL
 };
 
+/* Icons for different recording levels */
+static const char *recording_icons[] = {
+  "microphone-sensitivity-muted-symbolic",
+  "microphone-sensitivity-low-symbolic",
+  "microphone-sensitivity-medium-symbolic",
+  "microphone-sensitivity-high-symbolic",
+  NULL
+};
+
 
 
 static void                 pulseaudio_button_finalize        (GObject            *object);
@@ -68,6 +77,11 @@ static gboolean             pulseaudio_button_button_press    (GtkWidget        
                                                                GdkEventButton     *event);
 static gboolean             pulseaudio_button_scroll_event    (GtkWidget          *widget,
                                                                GdkEventScroll     *event);
+static gboolean             pulseaudio_query_tooltip          (GtkWidget          *widget,
+                                                               gint                x,
+                                                               gint                y,
+                                                               gboolean            keyboard_mode,
+                                                               GtkTooltip         *tooltip);
 static void                 pulseaudio_button_menu_deactivate (PulseaudioButton   *button,
                                                                GtkMenuShell       *menu);
 static void                 pulseaudio_button_update_icons    (PulseaudioButton   *button);
@@ -86,15 +100,24 @@ struct _PulseaudioButton
   PulseaudioVolume     *volume;
 
   GtkWidget            *image;
+  GtkWidget            *recording_indicator;
+  GtkCssProvider       *recording_indicator_style_css_provider;
+  gboolean              recording;
+  gboolean              recording_indicator_persistent;
 
   /* Icon size currently used */
   gint                  icon_size;
   const gchar          *icon_name;
+  const gchar          *recording_icon_name;
 
   PulseaudioMenu       *menu;
 
+  gulong                connection_changed_id;
   gulong                volume_changed_id;
+  gulong                recording_volume_changed_id;
+  gulong                recording_changed_id;
   gulong                deactivate_id;
+  gulong                configuration_changed_id;
 };
 
 struct _PulseaudioButtonClass
@@ -118,6 +141,19 @@ pulseaudio_button_class_init (PulseaudioButtonClass *klass)
   gtkwidget_class = GTK_WIDGET_CLASS (klass);
   gtkwidget_class->button_press_event   = pulseaudio_button_button_press;
   gtkwidget_class->scroll_event         = pulseaudio_button_scroll_event;
+  gtkwidget_class->query_tooltip        = pulseaudio_query_tooltip;
+}
+
+
+
+static void pulseaudio_set_recording_indicator_state (PulseaudioButton *button)
+{
+  gtk_css_provider_load_from_data (button->recording_indicator_style_css_provider,
+                                   button->recording ? ".recording-indicator { color: @error_color; }" : "",
+                                   -1, NULL);
+
+  gtk_widget_set_visible (button->recording_indicator,
+                          button->recording || button->recording_indicator_persistent);
 }
 
 
@@ -125,7 +161,9 @@ pulseaudio_button_class_init (PulseaudioButtonClass *klass)
 static void
 pulseaudio_button_init (PulseaudioButton *button)
 {
+  GtkStyleContext *context;
   GtkCssProvider *css_provider;
+  GtkWidget *box;
 
   gtk_widget_set_can_focus(GTK_WIDGET(button), FALSE);
   gtk_widget_set_can_default (GTK_WIDGET (button), FALSE);
@@ -133,35 +171,38 @@ pulseaudio_button_init (PulseaudioButton *button)
   gtk_button_set_use_underline (GTK_BUTTON (button), TRUE);
   gtk_widget_set_focus_on_click (GTK_WIDGET (button), FALSE);
   gtk_widget_set_name (GTK_WIDGET (button), "pulseaudio-button");
+  gtk_widget_set_has_tooltip (GTK_WIDGET (button), TRUE);
 
   /* Preload icons */
   g_signal_connect (G_OBJECT (button), "style-updated", G_CALLBACK (pulseaudio_button_update_icons), button);
 
   /* Setup Gtk style */
+  context = gtk_widget_get_style_context (GTK_WIDGET (button));
   css_provider = gtk_css_provider_new ();
   gtk_css_provider_load_from_data (css_provider, ".xfce4-panel button { padding: 1px; }", -1, NULL);
-  gtk_style_context_add_provider (GTK_STYLE_CONTEXT (gtk_widget_get_style_context (GTK_WIDGET (button))),
+  gtk_style_context_add_provider (context,
                                   GTK_STYLE_PROVIDER (css_provider),
                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
   /* Intercept scroll events */
   gtk_widget_add_events (GTK_WIDGET (button), GDK_SCROLL_MASK);
 
-  button->plugin = NULL;
-  button->config = NULL;
-  button->volume = NULL;
   button->icon_size = 16;
-  button->icon_name = NULL;
-
-  button->menu = NULL;
-  button->volume_changed_id = 0;
-  button->deactivate_id = 0;
 
   button->image = gtk_image_new ();
-  gtk_container_add (GTK_CONTAINER (button), button->image);
-  gtk_widget_show (button->image);
+  button->recording_indicator = gtk_image_new ();
+  box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_container_add (GTK_CONTAINER (button), box);
+  gtk_box_pack_start (GTK_BOX (box), GTK_WIDGET (button->recording_indicator), TRUE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box), GTK_WIDGET (button->image), TRUE, FALSE, 0);
+  gtk_widget_show_all (box);
 
-  g_object_set (G_OBJECT (button), "has-tooltip", TRUE, NULL);
+  context = gtk_widget_get_style_context (button->recording_indicator);
+  button->recording_indicator_style_css_provider = gtk_css_provider_new ();
+  gtk_style_context_add_provider (context,
+                                  GTK_STYLE_PROVIDER (button->recording_indicator_style_css_provider),
+                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  gtk_style_context_add_class (context, "recording-indicator");
 }
 
 
@@ -178,7 +219,22 @@ pulseaudio_button_finalize (GObject *object)
       button->menu = NULL;
     }
 
+  g_object_unref (button->recording_indicator_style_css_provider);
+
   (*G_OBJECT_CLASS (pulseaudio_button_parent_class)->finalize) (object);
+}
+
+
+
+static gboolean
+pulseaudio_button_mic_icon_under_pointer (PulseaudioButton *button,
+                                          gdouble           pointer_pos_x)
+{
+  if (!gtk_widget_is_visible (button->recording_indicator))
+    return FALSE;
+
+  /* Microphone icon is on the left */
+  return (pointer_pos_x / (gdouble) gtk_widget_get_allocated_width (GTK_WIDGET (button))) < 0.5;
 }
 
 
@@ -188,6 +244,9 @@ pulseaudio_button_button_press (GtkWidget      *widget,
                                 GdkEventButton *event)
 {
   PulseaudioButton *button = PULSEAUDIO_BUTTON (widget);
+
+  if ((event->type == GDK_2BUTTON_PRESS) || (event->type == GDK_3BUTTON_PRESS))
+    return TRUE;
 
   if (event->button == 1 && button->menu == NULL) /* left button */
     {
@@ -202,6 +261,10 @@ pulseaudio_button_button_press (GtkWidget      *widget,
              G_CALLBACK (pulseaudio_button_menu_deactivate), button);
         }
 
+#if LIBXFCE4PANEL_CHECK_VERSION (4, 17, 2)
+      xfce_panel_plugin_popup_menu (XFCE_PANEL_PLUGIN (button->plugin), GTK_MENU (button->menu),
+                                    widget, (GdkEvent *) event);
+#else
 G_GNUC_BEGIN_IGNORE_DEPRECATIONS
       gtk_menu_popup (GTK_MENU (button->menu),
                       NULL, NULL,
@@ -209,13 +272,17 @@ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
                       1,
                       event->time);
 G_GNUC_END_IGNORE_DEPRECATIONS
+#endif
 
       return TRUE;
     }
 
   if (event->button == 2) /* middle button */
     {
-      pulseaudio_volume_toggle_muted (button->volume);
+      if (pulseaudio_button_mic_icon_under_pointer (button, event->x))
+        pulseaudio_volume_toggle_muted_mic (button->volume);
+      else
+        pulseaudio_volume_toggle_muted (button->volume);
       return TRUE;
     }
 
@@ -228,7 +295,8 @@ static gboolean
 pulseaudio_button_scroll_event (GtkWidget *widget, GdkEventScroll *event)
 {
   PulseaudioButton *button      = PULSEAUDIO_BUTTON (widget);
-  gdouble           volume      = pulseaudio_volume_get_volume (button->volume);
+  gboolean          is_mic      = pulseaudio_button_mic_icon_under_pointer (button, event->x);
+  gdouble           volume      = is_mic ? pulseaudio_volume_get_volume_mic (button->volume) : pulseaudio_volume_get_volume (button->volume);
   gdouble           volume_step = pulseaudio_config_get_volume_step (button->config) / 100.0;
   gdouble           new_volume;
 
@@ -239,7 +307,61 @@ pulseaudio_button_scroll_event (GtkWidget *widget, GdkEventScroll *event)
   else
     new_volume = volume;
 
-  pulseaudio_volume_set_volume (button->volume, new_volume);
+  if (is_mic)
+    pulseaudio_volume_set_volume_mic (button->volume, new_volume);
+  else
+    pulseaudio_volume_set_volume (button->volume, new_volume);
+
+  return TRUE;
+}
+
+
+
+static gboolean
+pulseaudio_query_tooltip (GtkWidget  *widget,
+                          gint        x,
+                          gint        y,
+                          gboolean    keyboard_mode,
+                          GtkTooltip *tooltip)
+{
+  PulseaudioButton *button = PULSEAUDIO_BUTTON (widget);
+  const gchar      *format;
+  gchar            *tip_text;
+  const gchar      *dev_name;
+  gboolean          muted;
+  gdouble           volume;
+
+  if (keyboard_mode)
+    return FALSE;
+
+  if (!pulseaudio_volume_get_connected (button->volume))
+    {
+      tip_text = g_strdup_printf (_("Not connected to the PulseAudio server"));
+    }
+  else
+    {
+      if (pulseaudio_button_mic_icon_under_pointer (button, x))
+        {
+          dev_name = pulseaudio_volume_get_input_by_name (button->volume, pulseaudio_volume_get_default_input (button->volume), NULL);
+          muted = pulseaudio_volume_get_muted_mic (button->volume);
+          volume = pulseaudio_volume_get_volume_mic (button->volume);
+        }
+      else
+        {
+          dev_name = pulseaudio_volume_get_output_by_name (button->volume, pulseaudio_volume_get_default_output (button->volume), NULL);
+          muted = pulseaudio_volume_get_muted (button->volume);
+          volume = pulseaudio_volume_get_volume (button->volume);
+        }
+
+      if (muted)
+        format = _("<b>Volume %d%% (muted)</b>\n<small>%s</small>");
+      else
+        format = _("<b>Volume %d%%</b>\n<small>%s</small>");
+      tip_text = g_strdup_printf (format, (gint) round (volume * 100), dev_name);
+    }
+
+  gtk_tooltip_set_markup (tooltip, tip_text);
+  g_free (tip_text);
 
   return TRUE;
 }
@@ -280,33 +402,18 @@ pulseaudio_button_update_icons (PulseaudioButton *button)
 
 
 
-static gboolean
-pulseaudio_button_sink_connection_timeout  (gpointer userdata)
-{
-  PulseaudioButton *button = PULSEAUDIO_BUTTON (userdata);
-  gboolean sink_connected = pulseaudio_volume_get_sink_connected (button->volume);
-
-  if (sink_connected)
-  {
-    pulseaudio_button_update (button, TRUE);
-    return FALSE;
-  }
-
-  return TRUE;
-}
-
-
-
 static void
 pulseaudio_button_update (PulseaudioButton *button,
                           gboolean          force_update)
 {
   gdouble      volume;
+  gdouble      recording_volume;
   gboolean     connected;
-  gboolean     sink_connected;
   gboolean     muted;
-  gchar       *tip_text;
+  gboolean     recording_muted;
+  gboolean     recording;
   const gchar *icon_name;
+  const gchar *recording_icon_name;
 
   g_return_if_fail (IS_PULSEAUDIO_BUTTON (button));
   g_return_if_fail (IS_PULSEAUDIO_VOLUME (button->volume));
@@ -314,7 +421,9 @@ pulseaudio_button_update (PulseaudioButton *button,
   volume = pulseaudio_volume_get_volume (button->volume);
   muted = pulseaudio_volume_get_muted (button->volume);
   connected = pulseaudio_volume_get_connected (button->volume);
-  sink_connected = pulseaudio_volume_get_sink_connected (button->volume);
+  recording = pulseaudio_volume_get_recording (button->volume);
+  recording_volume = pulseaudio_volume_get_volume_mic (button->volume);
+  recording_muted = pulseaudio_volume_get_muted_mic (button->volume);
 
   if (!connected)
     icon_name = icons[V_MUTED];
@@ -330,13 +439,20 @@ pulseaudio_button_update (PulseaudioButton *button,
     icon_name = icons[V_HIGH];
 
   if (!connected)
-    tip_text = g_strdup_printf (_("Not connected to the PulseAudio server"));
-  else if (muted)
-    tip_text = g_strdup_printf (_("Volume %d%% (muted)"), (gint) round (volume * 100));
+    recording_icon_name = recording_icons[V_MUTED];
+  else if (recording_muted)
+    recording_icon_name = recording_icons[V_MUTED];
+  else if (recording_volume <= 0.0)
+    recording_icon_name = recording_icons[V_MUTED];
+  else if (recording_volume <= 0.3)
+    recording_icon_name = recording_icons[V_LOW];
+  else if (recording_volume <= 0.7)
+    recording_icon_name = recording_icons[V_MEDIUM];
   else
-    tip_text = g_strdup_printf (_("Volume %d%%"), (gint) round (volume * 100));
-  gtk_widget_set_tooltip_text (GTK_WIDGET (button), tip_text);
-  g_free (tip_text);
+    recording_icon_name = recording_icons[V_HIGH];
+
+  if (!force_update)
+    gtk_tooltip_trigger_tooltip_query (gdk_display_get_default ());
 
   if (force_update || icon_name != button->icon_name)
     {
@@ -345,8 +461,18 @@ pulseaudio_button_update (PulseaudioButton *button,
       gtk_image_set_pixel_size (GTK_IMAGE (button->image), button->icon_size);
     }
 
-  if (!sink_connected)
-    g_timeout_add (250, pulseaudio_button_sink_connection_timeout, button);
+  if (force_update || recording_icon_name != button->recording_icon_name)
+    {
+      button->recording_icon_name = recording_icon_name;
+      gtk_image_set_from_icon_name (GTK_IMAGE (button->recording_indicator), recording_icon_name, GTK_ICON_SIZE_BUTTON);
+      gtk_image_set_pixel_size (GTK_IMAGE (button->recording_indicator), button->icon_size);
+    }
+
+  if (force_update || button->recording != recording)
+    {
+      button->recording = recording;
+      pulseaudio_set_recording_indicator_state (button);
+    }
 }
 
 
@@ -362,6 +488,8 @@ pulseaudio_button_set_size (PulseaudioButton *button,
   gtk_widget_set_size_request (GTK_WIDGET (button), size, size);
   button->icon_size = icon_size;
   gtk_image_set_pixel_size (GTK_IMAGE (button->image), button->icon_size);
+  if (gtk_widget_get_visible (button->recording_indicator))
+    gtk_image_set_pixel_size (GTK_IMAGE (button->recording_indicator), button->icon_size);
 }
 
 
@@ -377,9 +505,50 @@ pulseaudio_button_get_menu (PulseaudioButton *button)
 
 
 static void
+pulseaudio_button_recording_changed (PulseaudioButton *button,
+                                     gboolean          recording,
+                                     PulseaudioVolume *volume)
+{
+  g_return_if_fail (IS_PULSEAUDIO_BUTTON (button));
+
+  if (button->recording != recording)
+    {
+      button->recording = recording;
+      pulseaudio_set_recording_indicator_state (button);
+    }
+}
+
+
+static void
 pulseaudio_button_volume_changed (PulseaudioButton  *button,
                                   gboolean           should_notify,
                                   PulseaudioVolume  *volume)
+{
+  g_return_if_fail (IS_PULSEAUDIO_BUTTON (button));
+
+  if (pulseaudio_volume_get_connected (button->volume))
+    pulseaudio_button_update (button, FALSE);
+}
+
+
+
+static void
+pulseaudio_button_configuration_changed (PulseaudioButton  *button,
+                                         PulseaudioConfig  *config)
+{
+  gboolean rec_indicator_persistent = pulseaudio_config_get_rec_indicator_persistent (config);
+  if (rec_indicator_persistent != button->recording_indicator_persistent)
+    {
+      button->recording_indicator_persistent = rec_indicator_persistent;
+      pulseaudio_set_recording_indicator_state (button);
+    }
+}
+
+
+
+static void
+pulseaudio_button_update2 (PulseaudioButton  *button,
+                           PulseaudioVolume  *volume)
 {
   g_return_if_fail (IS_PULSEAUDIO_BUTTON (button));
 
@@ -409,10 +578,23 @@ pulseaudio_button_new (PulseaudioPlugin *plugin,
   button->volume = volume;
   button->config = config;
   button->mpris = mpris;
+  button->connection_changed_id =
+    g_signal_connect_swapped (G_OBJECT (button->volume), "connection-changed",
+                              G_CALLBACK (pulseaudio_button_update2), button);
   button->volume_changed_id =
     g_signal_connect_swapped (G_OBJECT (button->volume), "volume-changed",
                               G_CALLBACK (pulseaudio_button_volume_changed), button);
+  button->recording_volume_changed_id =
+    g_signal_connect_swapped (G_OBJECT (button->volume), "volume-mic-changed",
+                              G_CALLBACK (pulseaudio_button_volume_changed), button);
+  button->recording_changed_id =
+    g_signal_connect_swapped (G_OBJECT (button->volume), "recording-changed",
+                              G_CALLBACK (pulseaudio_button_recording_changed), button);
+  button->configuration_changed_id =
+    g_signal_connect_swapped (G_OBJECT (button->config), "configuration-changed",
+                              G_CALLBACK (pulseaudio_button_configuration_changed), button);
 
+  button->recording_indicator_persistent = pulseaudio_config_get_rec_indicator_persistent (button->config);
   pulseaudio_button_update (button, TRUE);
 
   return button;

@@ -26,9 +26,13 @@
 #include <glib.h>
 #include <gtk/gtk.h>
 
-#ifdef HAVE_WNCK
+#ifdef HAVE_LIBXFCE4WINDOWING
+#include <libxfce4windowing/libxfce4windowing.h>
+#elif defined (HAVE_WNCK) && defined (GDK_WINDOWING_X11)
+#define ENABLE_WNCK 1
 #define WNCK_I_KNOW_THIS_IS_UNSTABLE = 1
 #include <libwnck/libwnck.h>
+#include <gdk/gdkx.h>
 #endif
 
 #include "pulseaudio-mpris-player.h"
@@ -47,6 +51,7 @@ struct _PulseaudioMprisPlayer
 
   gchar            *player;
   gchar            *player_label;
+  gchar            *player_dbus_name;
   gchar            *icon_name;
 
   gboolean          connected;
@@ -60,7 +65,6 @@ struct _PulseaudioMprisPlayer
   gboolean          can_pause;
   gboolean          can_play;
   gboolean          can_raise;
-  gboolean          can_launch;
 
   PlaybackStatus    playback_status;
 
@@ -68,7 +72,13 @@ struct _PulseaudioMprisPlayer
 
   GHashTable       *playlists;
 
+#ifdef HAVE_LIBXFCE4WINDOWING
+  XfwScreen        *screen;
+#elif defined (ENABLE_WNCK)
   gulong            xid;
+#endif
+
+  gint64            timestamp;
 };
 
 struct _PulseaudioMprisPlayerClass
@@ -269,14 +279,34 @@ pulseaudio_mpris_player_parse_metadata (PulseaudioMprisPlayer *player,
 
 
 
-#ifdef HAVE_WNCK
+#ifdef HAVE_LIBXFCE4WINDOWING
+/**
+ * Alternative "Raise" method.
+ * Some media players (e.g. Spotify) do not support the "Raise" method.
+ * This workaround utilizes libxfce4windowing to find the correct window and raise it.
+ */
+static void
+pulseaudio_mpris_player_raise_wnck (PulseaudioMprisPlayer *player)
+{
+  for (GList *lp = xfw_screen_get_windows (player->screen); lp != NULL; lp = lp->next)
+    {
+      if (g_strcmp0 (player->player_label, xfw_window_get_name (lp->data)) == 0)
+        {
+          xfw_window_activate (lp->data, NULL, g_get_monotonic_time () / 1000, NULL);
+          break;
+        }
+    }
+}
+
+#elif defined (ENABLE_WNCK)
+
 static void
 pulseaudio_mpris_player_get_xid (PulseaudioMprisPlayer *player)
 {
   WnckScreen           *screen = NULL;
   GList                *window = NULL;
 
-  if (player->xid > 0L)
+  if (player->xid > 0L || ! GDK_IS_X11_DISPLAY (gdk_display_get_default ()))
     return;
 
   screen = wnck_screen_get_default ();
@@ -316,7 +346,8 @@ pulseaudio_mpris_player_raise_wnck (PulseaudioMprisPlayer *player)
     return;
 
   window = wnck_window_get (player->xid);
-  wnck_window_activate (window, 0);
+  if (window != NULL)
+    wnck_window_activate (window, g_get_monotonic_time () / 1000);
 }
 #endif
 
@@ -324,7 +355,8 @@ pulseaudio_mpris_player_raise_wnck (PulseaudioMprisPlayer *player)
 
 void
 pulseaudio_mpris_player_call_player_method (PulseaudioMprisPlayer *player,
-                                            const gchar           *method)
+                                            const gchar           *method,
+                                            gboolean               update_timestamp)
 {
   GDBusMessage *message;
   GError       *error = NULL;
@@ -332,7 +364,7 @@ pulseaudio_mpris_player_call_player_method (PulseaudioMprisPlayer *player,
 
   if (g_strcmp0 (method, "Raise") == 0)
     iface = "org.mpris.MediaPlayer2";
-#ifdef HAVE_WNCK
+#if defined (ENABLE_WNCK) || defined (HAVE_LIBXFCE4WINDOWING)
   else if (g_strcmp0 (method, "RaiseWnck") == 0)
     return pulseaudio_mpris_player_raise_wnck (player);
 #endif
@@ -366,6 +398,9 @@ pulseaudio_mpris_player_call_player_method (PulseaudioMprisPlayer *player,
     }
 
   g_object_unref (message);
+
+  if (update_timestamp)
+    player->timestamp = g_get_monotonic_time ();
 }
 
 
@@ -561,8 +596,11 @@ pulseaudio_mpris_player_parse_player_properties (PulseaudioMprisPlayer *player,
 
   if (playback_status != NULL)
     {
+      PlaybackStatus old_status = player->playback_status;
       pulseaudio_mpris_player_parse_playback_status (player, playback_status);
       g_signal_emit (player, signals[PLAYBACK_STATUS], 0, player->playback_status);
+      if (old_status != PLAYING && player->playback_status == PLAYING)
+        player->timestamp = g_get_monotonic_time ();
     }
 }
 
@@ -575,7 +613,8 @@ pulseaudio_mpris_player_parse_media_player_properties (PulseaudioMprisPlayer *pl
   GVariantIter  iter;
   GVariant     *value;
   const gchar  *key;
-  const gchar  *filename = NULL;
+  const gchar  *name_for_desktop = NULL;
+  const gchar  *identify = NULL;
 
   g_variant_iter_init (&iter, properties);
 
@@ -587,10 +626,23 @@ pulseaudio_mpris_player_parse_media_player_properties (PulseaudioMprisPlayer *pl
         }
       else if (0 == g_ascii_strcasecmp (key, "DesktopEntry"))
         {
-          filename = g_variant_get_string(value, NULL);
-          pulseaudio_mpris_player_set_details_from_desktop (player, filename);
+          name_for_desktop = g_variant_get_string(value, NULL);
+        }
+      else if (0 == g_ascii_strcasecmp (key, "Identity"))
+        {
+          identify = g_variant_get_string(value, NULL);
         }
     }
+
+  if (name_for_desktop == NULL && identify != NULL && *identify != '\0')
+    player->player_label = g_strdup (identify);
+
+  if (name_for_desktop == NULL)
+    name_for_desktop = player->player_label;
+  if (name_for_desktop == NULL)
+    name_for_desktop = player->player;
+  player->player_dbus_name = g_strdup (name_for_desktop);
+  pulseaudio_mpris_player_set_details_from_desktop (player, player->player_dbus_name);
 }
 
 
@@ -662,18 +714,6 @@ pulseaudio_mpris_player_on_dbus_connected (GDBusConnection *connection,
 
   player->connected = TRUE;
 
-  /* Notify that connect to a player.*/
-  g_signal_emit (player, signals[CONNECTION], 0, player->connected);
-
-  /* And informs the current status of the player */
-  reply = pulseaudio_mpris_player_get_all_player_properties (player);
-  if (reply)
-    {
-      pulseaudio_mpris_player_parse_player_properties (player, reply);
-      g_variant_unref (reply);
-    }
-
-
   /* Media player properties */
   reply = pulseaudio_mpris_player_get_all_media_player_properties (player);
   if (reply)
@@ -682,6 +722,19 @@ pulseaudio_mpris_player_on_dbus_connected (GDBusConnection *connection,
       g_variant_unref (reply);
     }
 
+  if (player->player_label == NULL)
+    pulseaudio_mpris_player_set_details_from_desktop (player, player->player);
+
+  /* Notify that connect to a player */
+  g_signal_emit (player, signals[CONNECTION], 0, player->connected);
+
+  /* Inform the current status of the player */
+  reply = pulseaudio_mpris_player_get_all_player_properties (player);
+  if (reply)
+    {
+      pulseaudio_mpris_player_parse_player_properties (player, reply);
+      g_variant_unref (reply);
+    }
 
   /* Playlists */
   reply = pulseaudio_mpris_player_playlists_get_playlists (player);
@@ -691,7 +744,7 @@ pulseaudio_mpris_player_on_dbus_connected (GDBusConnection *connection,
     g_variant_unref (reply);
   }
 
-#ifdef HAVE_WNCK
+#ifdef ENABLE_WNCK
   pulseaudio_mpris_player_get_xid (player);
 #endif
 }
@@ -705,31 +758,19 @@ pulseaudio_mpris_player_on_dbus_lost (GDBusConnection *connection,
 {
   PulseaudioMprisPlayer *player = user_data;
 
-  /* Interface MediaPlayer2.Player */
-  player->playback_status = STOPPED;
-  player->can_go_next     = FALSE;
-  player->can_go_previous = FALSE;
-  player->can_play        = FALSE;
-  player->can_pause       = FALSE;
-  player->can_raise       = FALSE;
+  if (!player->connected)
+    return;
+
   player->connected       = FALSE;
 
-  if (player->title != NULL)
-    g_free (player->title);
-  if (player->artist != NULL)
-    g_free (player->artist);
-
-  player->title           = NULL;
-  player->artist          = NULL;
-  player->xid             = 0L;
-
+  /* This will delete the object */
   g_signal_emit (player, signals[CONNECTION], 0, player->connected);
 }
 
 
 
-static gchar *
-find_desktop_entry (const gchar *player_name)
+gchar *
+pulseaudio_mpris_player_find_desktop_entry (const gchar *player_name)
 {
   GKeyFile  *key_file;
   gchar     *file = NULL;
@@ -781,17 +822,20 @@ pulseaudio_mpris_player_set_details_from_desktop (PulseaudioMprisPlayer *player,
   gchar     *full_path = NULL;
   gchar     *filename = NULL;
 
-  filename = find_desktop_entry (player_name);
+  if (G_UNLIKELY (player->player_dbus_name == NULL))
+    player->player_dbus_name = g_strdup (player_name);
 
-  if (player->player_label != NULL)
-    g_free (player->player_label);
-  if (player->icon_name != NULL)
-    g_free (player->icon_name);
+  filename = pulseaudio_mpris_player_find_desktop_entry (player_name);
+
+  g_free (player->icon_name);
+  g_free (player->full_path);
 
   if (filename == NULL)
     {
-      player->player_label = g_strdup (player->player);
+      if (player->player_label == NULL)
+        player->player_label = g_strdup (player->player);
       player->icon_name = g_strdup ("applications-multimedia");
+      player->full_path = NULL;
       return;
     }
 
@@ -801,72 +845,21 @@ pulseaudio_mpris_player_set_details_from_desktop (PulseaudioMprisPlayer *player,
   key_file = g_key_file_new();
   if (g_key_file_load_from_data_dirs (key_file, file, &full_path, G_KEY_FILE_NONE, NULL))
     {
-      gchar *name = g_key_file_get_string (key_file, "Desktop Entry", "Name", NULL);
-      gchar *icon_name = g_key_file_get_string (key_file, "Desktop Entry", "Icon", NULL);
-
-      player->player_label = g_strdup (name);
-      player->icon_name = g_strdup (icon_name);
-
-      g_free (name);
-      g_free (icon_name);
+      if (player->player_label == NULL)
+        player->player_label = g_key_file_get_locale_string (key_file, "Desktop Entry", "Name", NULL, NULL);
+      player->icon_name = g_key_file_get_string (key_file, "Desktop Entry", "Icon", NULL);
     }
   else
     {
-      player->player_label = g_strdup (player->player);
+      if (player->player_label == NULL)
+        player->player_label = g_strdup (player->player);
       player->icon_name = g_strdup ("applications-multimedia");
     }
 
-  if (full_path != NULL) {
-    player->full_path = g_strdup (full_path);
-    g_free (full_path);
-  }
+  player->full_path = full_path;
 
   g_key_file_free (key_file);
   g_free (file);
-}
-
-
-
-static void
-pulseaudio_mpris_player_set_player (PulseaudioMprisPlayer *player,
-                                    const gchar           *player_name)
-{
-  /* Disconnect dbus */
-  if (player->watch_id)
-    {
-      g_bus_unwatch_name (player->watch_id);
-      player->watch_id = 0;
-    }
-  if (player->dbus_props_proxy != NULL)
-    {
-      g_object_unref (player->dbus_props_proxy);
-      player->dbus_props_proxy = NULL;
-    }
-  if (player->dbus_player_proxy != NULL)
-    {
-      g_object_unref (player->dbus_player_proxy);
-      player->dbus_player_proxy = NULL;
-    }
-  if (player->dbus_playlists_proxy != NULL)
-    {
-      g_object_unref (player->dbus_playlists_proxy);
-      player->dbus_playlists_proxy = NULL;
-    }
-
-  /* Clean player */
-  if (player->player != NULL)
-    {
-      g_free (player->player);
-      player->player = NULL;
-    }
-
-  /* Set new player and connect again */
-  player->player = g_strdup(player_name);
-
-  pulseaudio_mpris_player_set_details_from_desktop (player, player_name);
-  pulseaudio_mpris_player_dbus_connect (player);
-
-  player->can_launch = player->full_path != NULL;
 }
 
 
@@ -961,6 +954,14 @@ pulseaudio_mpris_player_dbus_connect (PulseaudioMprisPlayer *player)
 
 
 
+gint64
+pulseaudio_mpris_player_get_timestamp (PulseaudioMprisPlayer *player)
+{
+  return player->timestamp;
+}
+
+
+
 const gchar *
 pulseaudio_mpris_player_get_player (PulseaudioMprisPlayer *player)
 {
@@ -970,9 +971,17 @@ pulseaudio_mpris_player_get_player (PulseaudioMprisPlayer *player)
 
 
 const gchar *
-pulseaudio_mpris_player_get_player_title (PulseaudioMprisPlayer *player)
+pulseaudio_mpris_player_get_player_label (PulseaudioMprisPlayer *player)
 {
   return player->player_label;
+}
+
+
+
+const gchar *
+pulseaudio_mpris_player_get_dbus_name (PulseaudioMprisPlayer *player)
+{
+  return player->player_dbus_name;
 }
 
 
@@ -1073,46 +1082,14 @@ pulseaudio_mpris_player_can_raise (PulseaudioMprisPlayer *player)
 
 
 
-gboolean
-pulseaudio_mpris_player_can_launch (PulseaudioMprisPlayer *player)
-{
-  return player->can_launch;
-}
-
-
-
-gboolean
-pulseaudio_mpris_player_is_equal (PulseaudioMprisPlayer *a,
-                                  PulseaudioMprisPlayer *b)
-{
-  return g_strcmp0 (pulseaudio_mpris_player_get_player_title (a), pulseaudio_mpris_player_get_player_title (b)) == 0;
-}
-
-
-
 static void
 pulseaudio_mpris_player_init (PulseaudioMprisPlayer *player)
 {
-  player->dbus_connection   = NULL;
-  player->dbus_name         = NULL;
-  player->dbus_props_proxy  = NULL;
-  player->dbus_player_proxy = NULL;
-  player->dbus_playlists_proxy = NULL;
-  player->connected         = FALSE;
-
-  player->title             = NULL;
-  player->artist            = NULL;
-  player->full_path         = NULL;
-
-  player->can_go_next       = FALSE;
-  player->can_go_previous   = FALSE;
-  player->can_pause         = FALSE;
-  player->can_play          = FALSE;
-  player->can_raise         = FALSE;
-
   player->playback_status   = STOPPED;
 
-  player->watch_id          = 0;
+#ifdef HAVE_LIBXFCE4WINDOWING
+  player->screen = xfw_screen_get_default ();
+#endif
 }
 
 
@@ -1124,29 +1101,31 @@ pulseaudio_mpris_player_finalize (GObject *object)
 
   player = PULSEAUDIO_MPRIS_PLAYER (object);
 
-  player->dbus_connection   = NULL;
-  player->dbus_name         = NULL;
-  player->dbus_props_proxy  = NULL;
-  player->dbus_player_proxy = NULL;
-  player->dbus_playlists_proxy = NULL;
-  player->connected         = FALSE;
+  /* Disconnect dbus */
+  if (player->watch_id != 0)
+    g_bus_unwatch_name (player->watch_id);
+  if (player->dbus_props_proxy != NULL)
+    g_object_unref (player->dbus_props_proxy);
+  if (player->dbus_player_proxy != NULL)
+    g_object_unref (player->dbus_player_proxy);
+  if (player->dbus_playlists_proxy != NULL)
+    g_object_unref (player->dbus_playlists_proxy);
 
-  player->title             = NULL;
-  player->artist            = NULL;
-  player->full_path         = NULL;
+  g_free (player->player);
+  g_free (player->player_label);
+  g_free (player->player_dbus_name);
+  g_free (player->icon_name);
 
-  player->can_go_next       = FALSE;
-  player->can_go_previous   = FALSE;
-  player->can_pause         = FALSE;
-  player->can_play          = FALSE;
-  player->can_raise         = FALSE;
-
-  player->playback_status   = STOPPED;
-
-  player->watch_id          = 0;
+  g_free (player->title);
+  g_free (player->artist);
+  g_free (player->full_path);
 
   if (player->playlists != NULL)
     g_hash_table_destroy (player->playlists);
+
+#ifdef HAVE_LIBXFCE4WINDOWING
+  g_object_unref (player->screen);
+#endif
 
   (*G_OBJECT_CLASS(pulseaudio_mpris_player_parent_class)->finalize)(object);
 }
@@ -1165,17 +1144,16 @@ pulseaudio_mpris_player_new (gchar *name)
     {
       g_message ("Failed to get session bus: %s", gerror->message);
       g_error_free (gerror);
-      gerror = NULL;
+      return NULL;
     }
 
   player = g_object_new (TYPE_PULSEAUDIO_MPRIS_PLAYER, NULL);
 
   player->dbus_connection = gconnection;
+  player->player = g_strdup (name);
+  player->playlists = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
 
   pulseaudio_mpris_player_dbus_connect (player);
-  pulseaudio_mpris_player_set_player (player, name);
-
-  player->playlists = g_hash_table_new_full (g_str_hash, g_str_equal, (GDestroyNotify)g_free, (GDestroyNotify)g_free);
 
   return player;
 }

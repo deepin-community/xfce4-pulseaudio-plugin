@@ -117,12 +117,11 @@ static void         update_packing                          (MprisMenuItem  *ite
 
 
 
-/* Public API */
-GtkWidget*
+static GtkWidget*
 mpris_menu_item_new_with_player (const gchar *player,
-                                 const gchar *title,
-                                 const gchar *icon_name,
-                                 const gchar *filename)
+                                 gchar *player_label,
+                                 gchar *icon_name,
+                                 gchar *filename)
 {
   MprisMenuItem        *menu_item;
   MprisMenuItemPrivate *priv;
@@ -133,21 +132,29 @@ mpris_menu_item_new_with_player (const gchar *player,
 
   priv = mpris_menu_item_get_instance_private (menu_item);
 
-  priv->player = g_strdup(player);
-  if (title != NULL)
-    priv->title = g_strdup(title);
-  else
-    priv->title = g_strdup(player);
-  priv->filename = g_strdup(filename);
+  priv->player = g_strdup (player);
+  priv->title = player_label;
+  priv->filename = filename;
 
   update_packing (menu_item);
 
   gtk_widget_add_events (GTK_WIDGET(menu_item), GDK_SCROLL_MASK|GDK_POINTER_MOTION_MASK|GDK_BUTTON_MOTION_MASK);
 
   if (g_file_test (icon_name, G_FILE_TEST_EXISTS) && !g_file_test (icon_name, G_FILE_TEST_IS_DIR)) {
-    GdkPixbuf *buf = exo_gdk_pixbuf_new_from_file_at_max_size (icon_name, 24, 24, TRUE, NULL);
+    GdkPixbuf *buf;
+    gint scale_factor = gtk_widget_get_scale_factor (GTK_WIDGET (menu_item));
+    gint size;
+
+    if (! gtk_icon_size_lookup (GTK_ICON_SIZE_LARGE_TOOLBAR, &size, NULL))
+      size = 24;
+    size *= scale_factor;
+
+    buf = exo_gdk_pixbuf_new_from_file_at_max_size (icon_name, size, size, TRUE, NULL);
     if (buf != NULL) {
-      gtk_image_set_from_pixbuf (GTK_IMAGE (priv->image), buf);
+      cairo_surface_t *surface = gdk_cairo_surface_create_from_pixbuf (buf, scale_factor, NULL);
+      gtk_image_set_from_surface (GTK_IMAGE (priv->image), surface);
+      cairo_surface_destroy(surface);
+      g_object_unref (buf);
     } else {
       gtk_image_set_from_icon_name (GTK_IMAGE (priv->image), "audio-player", GTK_ICON_SIZE_LARGE_TOOLBAR);
     }
@@ -160,20 +167,20 @@ mpris_menu_item_new_with_player (const gchar *player,
 
 
 
+/* Public API */
 GtkWidget*
 mpris_menu_item_new_from_player_name (const gchar *player)
 {
   GtkWidget *widget = NULL;
-  gchar     *name;
+  gchar     *player_label;
   gchar     *icon_name;
   gchar     *full_path;
 
-  if (pulseaudio_mpris_get_player_summary (player, &name, &icon_name, &full_path)) {
-    widget = mpris_menu_item_new_with_player (player, name, icon_name, full_path);
-    g_free (name);
-    g_free (icon_name);
-    g_free (full_path);
-  }
+  if (pulseaudio_mpris_get_player_summary (player, &player_label, &icon_name, &full_path))
+    {
+      widget = mpris_menu_item_new_with_player (player, player_label, icon_name, full_path);
+      g_free (icon_name);
+    }
 
   return widget;
 }
@@ -263,7 +270,12 @@ mpris_menu_item_set_can_play (MprisMenuItem *item,
   priv->can_play = enabled;
 
   if (priv->is_running)
-    gtk_widget_set_sensitive (priv->play_pause, priv->can_play);
+    {
+      if (!priv->is_playing)
+        {
+          gtk_widget_set_sensitive (priv->play_pause, priv->can_play);
+        }
+    }
   else
     gtk_widget_set_sensitive (priv->play_pause, FALSE);
 }
@@ -471,22 +483,6 @@ mpris_menu_item_class_init (MprisMenuItemClass *item_class)
 static void
 mpris_menu_item_init (MprisMenuItem *item)
 {
-  MprisMenuItemPrivate *priv;
-
-  priv = mpris_menu_item_get_instance_private (item);
-
-  priv->title_label = NULL;
-  priv->artist_label = NULL;
-  priv->button_box = NULL;
-  priv->vbox = NULL;
-  priv->hbox = NULL;
-  priv->go_previous = NULL;
-  priv->play_pause = NULL;
-  priv->go_next = NULL;
-
-  priv->player = NULL;
-  priv->title = NULL;
-  priv->filename = NULL;
 }
 
 
@@ -500,12 +496,9 @@ mpris_menu_item_finalize (GObject *object)
   item = MPRIS_MENU_ITEM (object);
   priv = mpris_menu_item_get_instance_private (item);
 
-  if (priv->player)
-    g_free (priv->player);
-  if (priv->title)
-    g_free (priv->title);
-  if (priv->filename)
-    g_free (priv->filename);
+  g_free (priv->player);
+  g_free (priv->title);
+  g_free (priv->filename);
 
   g_object_unref (priv->title_label);
   g_object_unref (priv->artist_label);
@@ -537,7 +530,7 @@ mpris_menu_item_raise (MprisMenuItem *item)
         {
           media_notify (item, "Raise");
         }
-#ifdef HAVE_WNCK
+#if defined (HAVE_WNCK) || defined (HAVE_LIBXFCE4WINDOWING)
       else if (priv->can_raise_wnck)
         {
           media_notify (item, "RaiseWnck");
@@ -558,7 +551,7 @@ mpris_menu_item_launch (MprisMenuItem *item)
 
   priv = mpris_menu_item_get_instance_private (item);
 
-  if (priv->is_running)
+  if (priv->is_running || !priv->filename)
     return;
 
   app_info = (GAppInfo*)g_desktop_app_info_new_from_filename (priv->filename);
